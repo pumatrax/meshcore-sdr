@@ -8,10 +8,19 @@
 
 [![MeshCore](https://img.shields.io/badge/MeshCore-simple__repeater-2ea44f?style=for-the-badge)](https://github.com/meshcore-dev/MeshCore)
 [![Tezuka](https://img.shields.io/badge/Tezuka-v0.3.24-f5b301?style=for-the-badge)](https://github.com/F5OEO/tezuka_fw)
-[![Hardware](https://img.shields.io/badge/LibreSDR-Zynq--7020%20%2B%20AD9361-5bb1f5?style=for-the-badge)](https://github.com/hz12opensource/libresdr)
+[![Hardware](https://img.shields.io/badge/LibreSDR-Zynq--7020%20%2B%20AD936x-5bb1f5?style=for-the-badge)](https://github.com/hz12opensource/libresdr)
 [![License](https://img.shields.io/badge/license-MIT-c68bff?style=for-the-badge)](LICENSE)
 
-<img src="docs/screenshots/01-overview.png" alt="MeshCore Repeater page in the Tezuka dashboard" width="900">
+<table>
+<tr>
+<td width="36%"><img src="docs/libresdr.jpg" alt="The LibreSDR running the MeshCore repeater"></td>
+<td width="64%"><img src="docs/screenshots/01-overview.png" alt="MeshCore Repeater page in the Tezuka dashboard"></td>
+</tr>
+<tr>
+<td align="center"><sub>The repeater: a LibreSDR (Zynq-7020 + AD9363) with LoRa antennas on RX1/TX1</sub></td>
+<td align="center"><sub>Its MeshCore page in the Tezuka dashboard</sub></td>
+</tr>
+</table>
 
 </div>
 
