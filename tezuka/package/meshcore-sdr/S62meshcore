@@ -1,0 +1,63 @@
+#!/bin/sh
+#
+# MeshCore repeater on the AD9361 (package/meshcore-sdr).
+#
+#   fw_setenv meshcore_enabled 1      start at boot
+#   fw_setenv meshcore_args "-g 40"   extra options (see meshcore-sdr-repeater --help)
+#
+# Identity, settings and contacts live in /mnt/jffs2/meshcore and survive firmware
+# updates. The process is restarted if it exits: MeshCore's "reboot" CLI command
+# exits it on purpose.
+
+NAME=meshcore
+DAEMON=/usr/bin/meshcore-sdr-repeater
+DATA=/mnt/jffs2/meshcore
+LOG=/var/log/meshcore.log
+PIDFILE=/var/run/$NAME.pid
+
+[ -x "$DAEMON" ] || exit 0
+
+wait_for_iio() {
+	n=20
+	while [ $n -gt 0 ]; do
+		grep -qx ad9361-phy /sys/bus/iio/devices/*/name 2>/dev/null && return 0
+		n=$((n - 1))
+		sleep 1
+	done
+	return 1
+}
+
+start() {
+	printf "Starting meshcore: "
+	# Bounded like S61classifier: a slow U-Boot env must not hang boot.
+	if [ "$1" != force ] && [ "$(timeout 3 fw_printenv -n meshcore_enabled 2>/dev/null)" != "1" ]; then
+		echo "disabled"
+		return 0
+	fi
+	if ! wait_for_iio; then
+		echo "FAIL (no ad9361-phy)"
+		return 1
+	fi
+	mkdir -p "$DATA"
+	ARGS="$(timeout 3 fw_printenv -n meshcore_args 2>/dev/null)"
+	: > "$LOG"
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" --exec /bin/sh -- -c \
+		"while :; do $DAEMON -u local: -d $DATA $ARGS </dev/null >>$LOG 2>&1; sleep 2; done" \
+		&& echo "OK"
+}
+
+stop() {
+	printf "Stopping meshcore: "
+	start-stop-daemon -K -q -p "$PIDFILE"
+	rm -f "$PIDFILE"
+	killall -q meshcore-sdr-repeater
+	echo "OK"
+}
+
+case "$1" in
+	start) start "$2" ;;
+	stop) stop ;;
+	restart) stop; sleep 1; start "$2" ;;
+	*) echo "Usage: $0 {start|stop|restart} [force]"; exit 1 ;;
+esac
+exit $?

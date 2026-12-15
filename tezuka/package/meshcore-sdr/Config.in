@@ -1,0 +1,19 @@
+config BR2_PACKAGE_MESHCORE_SDR
+	bool "meshcore-sdr"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	select BR2_PACKAGE_LIBIIO
+	select BR2_PACKAGE_LIBAD9361_IIO
+	select BR2_PACKAGE_MOSQUITTO
+	help
+	  MeshCore repeater on the AD9361. Runs the unmodified
+	  MeshCore simple_repeater firmware on Linux, with a software
+	  LoRa modem in place of a LoRa chip.
+
+	  Controlled over MQTT by the Tezuka dashboard:
+	  commands on cmd/meshcore/cli, replies on meshcore/reply,
+	  status on meshcore/status. Also a CLI on 127.0.0.1:5010.
+
+	  Start at boot with: fw_setenv meshcore_enabled 1
+
+	  https://github.com/meshcore-dev/MeshCore

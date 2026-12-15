@@ -1,0 +1,6 @@
+build/
+build-*/
+third_party/
+meshcore-data/
+*.cf32
+*.iq

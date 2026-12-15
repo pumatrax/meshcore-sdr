@@ -1,0 +1,138 @@
+diff --git a/Config.in b/Config.in
+index 61a8482..a060fc9 100644
+--- a/Config.in
++++ b/Config.in
+@@ -32,3 +32,4 @@ source "$BR2_EXTERNAL_PLUTOSDR_PATH/package/mqtt_pubd/Config.in"
+ source "$BR2_EXTERNAL_PLUTOSDR_PATH/package/sdroxide/Config.in"
+ source "$BR2_EXTERNAL_PLUTOSDR_PATH/package/longmynd/Config.in"
+ source "$BR2_EXTERNAL_PLUTOSDR_PATH/package/zynqrx/Config.in"
++source "$BR2_EXTERNAL_PLUTOSDR_PATH/package/meshcore-sdr/Config.in"
+diff --git a/Dashboard/Tezuka Dashboard.html b/Dashboard/Tezuka Dashboard.html
+index 221e55e..ac4a2dc 100644
+--- a/Dashboard/Tezuka Dashboard.html	
++++ b/Dashboard/Tezuka Dashboard.html	
+@@ -42,6 +42,7 @@
+ <script src="tsanalyzer-core.js"></script>
+ <script type="text/babel" src="tsanalyzer.jsx"></script>
+ <script type="text/babel" src="rftest.jsx"></script>
++<script type="text/babel" src="meshcore.jsx"></script>
+ <script type="text/babel" src="app.jsx"></script>
+ <script>
+ // Append ?v=<timestamp> to every text/babel src so Babel's XHR always
+diff --git a/Dashboard/app.jsx b/Dashboard/app.jsx
+index 01b1cd7..2d72af7 100644
+--- a/Dashboard/app.jsx
++++ b/Dashboard/app.jsx
+@@ -15,7 +15,7 @@ const VER = {
+ const NAV = [
+   { group: null, items: [["dashboard", "Dashboard", "dashboard"]] },
+   { group: "RF", items: [["spectrum", "Spectrum", "spectrum"], ["radioastro", "Radio Astronomy", "target"], ["classifier", "Signal Classifier", "search"], ["arch", "Architecture", "chip"], ["maiasdr", "Maia SDR", "wave"]] },
+-  { group: "Application", items: [["datv", "DATV Controller", "datv", [["obs", "OBS Encoder", "monitor"]]], ["webtioune", "Webtioune", "play", [["analysis", "Analysis", "analysis"]]], ["transverter", "Transverter", "transverter"], ["iqtape", "IQ Tape", "tape"], ["siggen", "Signal generator", "wave"], ["rftest", "RF Test Frequencies", "rf"], ["radio", "Radio", "headphone"]] },
++  { group: "Application", items: [["datv", "DATV Controller", "datv", [["obs", "OBS Encoder", "monitor"]]], ["webtioune", "Webtioune", "play", [["analysis", "Analysis", "analysis"]]], ["transverter", "Transverter", "transverter"], ["iqtape", "IQ Tape", "tape"], ["siggen", "Signal generator", "wave"], ["rftest", "RF Test Frequencies", "rf"], ["radio", "Radio", "headphone"], ["meshcore", "MeshCore Repeater", "repeat"]] },
+   { group: "System", items: [["versions", "Versions", "versions"], ["network", "Network", "network"], ["diagnostic", "Diagnostic", "pulse"], ["calibrate", "Calibrate", "target", [["kalibrate", "Kalibrate", "search"]]], ["performance", "Performance", "chip"], ["gpio", "GPIO", "circuit"], ["persistent", "Persistent", "save"], ["gps", "GPS", "mappin"], ["clkref", "Reference Clock", "clock"], ["midi", "MIDI controller", "sliders"], ["reboot", "Reboot", "power"]] },
+   { group: "Documentation", items: [["docs", "Documentation", "book"]] },
+ ];
+@@ -83,7 +83,7 @@ function Sidebar({ route, setRoute, collapsed, labels, operator }) {
+   );
+ }
+ 
+-const TITLES = { dashboard: "Dashboard", spectrum: "Spectrum", radioastro: "Radio Astronomy", classifier: "Signal Classifier", datv: "DATV Controller", obs: "OBS Encoder", webtioune: "Webtioune", rftest: "RF Test Frequencies", maiasdr: "Maia SDR", transverter: "Transverter", iqtape: "IQ Tape", siggen: "Signal generator", radio: "Radio", calibrate: "Calibrate", analysis: "Analysis", arch: "Architecture", versions: "Versions & system", network: "Network", diagnostic: "Diagnostic", kalibrate: "Kalibrate from RF", performance: "Performance", gpio: "GPIO", persistent: "Persistent storage", gps: "GPS", clkref: "Reference Clock", midi: "MIDI controller", reboot: "Reboot", operator: "Operator", docs: "Documentation" };
++const TITLES = { dashboard: "Dashboard", spectrum: "Spectrum", radioastro: "Radio Astronomy", classifier: "Signal Classifier", datv: "DATV Controller", obs: "OBS Encoder", webtioune: "Webtioune", rftest: "RF Test Frequencies", maiasdr: "Maia SDR", transverter: "Transverter", iqtape: "IQ Tape", siggen: "Signal generator", radio: "Radio", meshcore: "MeshCore Repeater", calibrate: "Calibrate", analysis: "Analysis", arch: "Architecture", versions: "Versions & system", network: "Network", diagnostic: "Diagnostic", kalibrate: "Kalibrate from RF", performance: "Performance", gpio: "GPIO", persistent: "Persistent storage", gps: "GPS", clkref: "Reference Clock", midi: "MIDI controller", reboot: "Reboot", operator: "Operator", docs: "Documentation" };
+ 
+ function Topbar({ onMenu, route, mqtt, ver }) {
+   return (
+@@ -166,6 +166,7 @@ function App() {
+       case "reboot": return <Reboot d={d} ver={ver} />;
+       case "operator": return <Operator d={d} operator={op} />;
+       case "radio": return <RadioPage d={d} />;
++      case "meshcore": return <MeshCorePage d={d} />;
+       case "docs": return <Documentation />;
+       default: return <Dashboard d={d} ver={ver} />;
+     }
+diff --git a/Dashboard/bundle.py b/Dashboard/bundle.py
+index 33ba1e2..1194b42 100644
+--- a/Dashboard/bundle.py
++++ b/Dashboard/bundle.py
+@@ -74,6 +74,7 @@ SOURCES = [
+     ('js',  'tsanalyzer-core.js'),
+     ('jsx', 'tsanalyzer.jsx'),
+     ('jsx', 'rftest.jsx'),
++    ('jsx', 'meshcore.jsx'),
+     ('jsx', 'app.jsx'),
+ ]
+ 
+diff --git a/Dashboard/data.jsx b/Dashboard/data.jsx
+index d4eb1f0..08e3bd8 100644
+--- a/Dashboard/data.jsx
++++ b/Dashboard/data.jsx
+@@ -22,6 +22,16 @@ function applyMqtt(prev, path, raw) {
+     const pin = path.slice(5);
+     return { ...prev, gpio: { ...prev.gpio, [pin]: raw === '1' } };
+   }
++  if (path.startsWith('meshcore/')) {
++    // MeshCore repeater (package/meshcore-sdr, see meshcore.jsx)
++    const key = path.slice('meshcore/'.length);
++    const mc = prev.meshcore || {};
++    if (key === 'status') { try { return { ...prev, meshcore: { ...mc, status: JSON.parse(raw) } }; } catch { return prev; } }
++    if (key === 'reply') {
++      try { return { ...prev, meshcore: { ...mc, replyLog: [...(mc.replyLog || []).slice(-99), JSON.parse(raw)] } }; } catch { return prev; }
++    }
++    return { ...prev, meshcore: { ...mc, [key]: raw } };
++  }
+   if (path === 'system/env_count') {
+     return { ...prev, envCount: parseInt(raw) };
+   }
+@@ -191,6 +201,7 @@ function useLiveData(running = true) {
+     kalibrateStatus: '', kalibrateChannels: [], kalibrateResultPpm: null, kalibrateResultPpb: null, kalibrateLog: [],
+     gpsfix: null, gpsLocator: null,
+     vpnEnabled: null, vpnStatus: null,
++    meshcore: {},
+   }));
+ 
+   // MQTT connection — ws://[hostname]:9001/mqtt  or  wss://[hostname]:9002/mqtt over HTTPS
+diff --git a/board/tezuka/common/overlay_tezuka/root/api_controller.sh b/board/tezuka/common/overlay_tezuka/root/api_controller.sh
+index 1ad84b6..c0ab376 100755
+--- a/board/tezuka/common/overlay_tezuka/root/api_controller.sh
++++ b/board/tezuka/common/overlay_tezuka/root/api_controller.sh
+@@ -328,6 +328,9 @@ dump_data () {
+   publish_vpn_status
+ 
+   publish "classifier/enabled" "$([ "$(fw_printenv -n classifier_enabled 2>/dev/null)" = "1" ] && echo on || echo off)"
++  if [ -x /etc/init.d/S62meshcore ]; then
++    publish "meshcore/enabled" "$([ "$(fw_printenv -n meshcore_enabled 2>/dev/null)" = "1" ] && echo on || echo off)"
++  fi
+ 
+   # Reference clock status. On boards with the vctcxo_lock IP (VCXO_BASE
+   # set at startup — see top of file), read real registers per
+@@ -995,6 +998,18 @@ parse_cmd () {
+       fi
+       publish_vpn_status &
+     ;;
++    meshcore/enabled)
++      # MeshCore repeater (package/meshcore-sdr). "force": start without waiting for
++      # the backgrounded fw_setenv to land.
++      if [ "$val" = "on" ]; then
++        fw_setenv meshcore_enabled "1" 2>/dev/null &
++        /etc/init.d/S62meshcore start force
++      else
++        fw_setenv meshcore_enabled "0" 2>/dev/null &
++        /etc/init.d/S62meshcore stop
++      fi
++      publish_force "meshcore/enabled" "$val"
++    ;;
+     classifier/enabled)
+       if [ "$val" = "on" ]; then
+         fw_setenv classifier_enabled "1" 2>/dev/null &
+diff --git a/configs/libre_maiasdr_defconfig b/configs/libre_maiasdr_defconfig
+index db383a2..5f82c74 100644
+--- a/configs/libre_maiasdr_defconfig
++++ b/configs/libre_maiasdr_defconfig
+@@ -155,4 +155,7 @@ BR2_PACKAGE_DATV=y
+ # instead -- without it the broker builds and starts fine but refuses
+ # the mosquitto.conf websocket listeners the dashboard depends on.
+ # See plutoplus_maiasdr_defconfig / commit b7b03a3 for the original fix.
+-BR2_PACKAGE_MOSQUITTO_WS_LIBWS=y
++BR2_PACKAGE_MOSQUITTO_WS_BUILTIN=y
++
++# MeshCore repeater (software LoRa) -- package/meshcore-sdr
++BR2_PACKAGE_MESHCORE_SDR=y

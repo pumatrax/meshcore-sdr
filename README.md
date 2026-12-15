@@ -1,0 +1,158 @@
+<div align="center">
+
+# 📡 MeshCore SDR
+
+### A full MeshCore repeater on the LibreSDR, with no LoRa chip
+
+**Unmodified [MeshCore](https://github.com/meshcore-dev/MeshCore) firmware · software LoRa modem on the AD9361 · built into [Tezuka](https://github.com/F5OEO/tezuka_fw) with its own dashboard page**
+
+[![MeshCore](https://img.shields.io/badge/MeshCore-simple__repeater-2ea44f?style=for-the-badge)](https://github.com/meshcore-dev/MeshCore)
+[![Tezuka](https://img.shields.io/badge/Tezuka-v0.3.24-f5b301?style=for-the-badge)](https://github.com/F5OEO/tezuka_fw)
+[![Hardware](https://img.shields.io/badge/LibreSDR-Zynq--7020%20%2B%20AD9361-5bb1f5?style=for-the-badge)](https://github.com/hz12opensource/libresdr)
+[![License](https://img.shields.io/badge/license-MIT-c68bff?style=for-the-badge)](LICENSE)
+
+<img src="docs/screenshots/01-overview.png" alt="MeshCore Repeater page in the Tezuka dashboard" width="900">
+
+</div>
+
+---
+
+## ✨ What it is
+
+A LibreSDR (Zynq-7020 + AD9361) running as a **real MeshCore repeater**. Your phone and nodes see it just like any other repeater: it relays floods, answers admin logins from the MeshCore app, adverts itself and tracks neighbours.
+
+There is no LoRa chip. The AD9361 samples the band, and a **software LoRa modem** (chirps, Gray mapping, interleaving, Hamming FEC, whitening, CRC) runs on the Zynq's ARM cores. **MeshCore's own `simple_repeater` code is compiled unmodified on Linux.** A thin port layer stands in for the Arduino board and the RadioLib chip.
+
+It ships as a package for **F5OEO's Tezuka firmware**, so the rest of the SDR keeps working, and you get a **MeshCore Repeater page right in the Tezuka dashboard**.
+
+| | |
+|---|---|
+| 📻 **Every MeshCore radio mode** | All bandwidths from 7.8 to 500 kHz, SF5–SF12, CR 4/5–4/8, US/EU presets or custom. LDRO follows the same rule as RadioLib/MeshCore. |
+| 🔁 **Real repeater** | Unmodified MeshCore `simple_repeater`: flood and direct routing, ACL and admin/guest logins, neighbours, regions, stats. |
+| 🖥️ **Dashboard page** | Status, traffic, neighbours, radio presets, name and location, **every** repeater setting the MeshCore app can edit, passwords, live CLI console. |
+| 🌍 **Internet reporting (observer)** | Built-in MQTT uplink in the community observer format (`meshcore/{IATA}/{PUBKEY}/packets`, signed-token login), so it feeds the **LetsMesh** and **MeshCore Canada** analyzers while it keeps repeating. |
+| 🔋 **Mains powered** | Reports a fixed "full" battery to the mesh (configurable), so apps don't flag it as dying. |
+| 🛡️ **Settings guard** | If another app retunes the AD9361, the repeater restores its LO, rates, gain and ports within seconds. |
+| 💾 **Risk-free install** | Boots from the SD card like stock Tezuka; your flash is untouched. |
+
+## 🖼️ Screenshots
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/04-radio-node.png" alt="Radio and node settings"><br><sub><b>Radio & node:</b> region presets, every bandwidth and spreading factor, TX power, name, location, advert intervals</sub></td>
+<td width="50%"><img src="docs/screenshots/02-all-settings.png" alt="All repeater settings"><br><sub><b>All settings:</b> airtime, delays, flood limits, loop detection, path hash size, CAD, interference threshold, privacy</sub></td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/screenshots/03-observer.png" alt="Internet reporting (observer)"><br><sub><b>Internet reporting:</b> up to three MQTT servers with presets for LetsMesh and MeshCore Canada, signed with the repeater's own identity</sub></td>
+</tr>
+</table>
+
+## 🧭 How it fits together
+
+```mermaid
+flowchart LR
+  subgraph AIR[" "]
+    N1([📱 MeshCore nodes])
+  end
+  subgraph LIBRE["LibreSDR · Tezuka firmware"]
+    direction LR
+    AD[AD9361<br/>RX1 / TX1] <-->|IIO, 1 MSPS| MOD[Software LoRa modem<br/>chirp DSP + codec]
+    MOD <--> RAD[SDRRadio<br/>mesh::Radio]
+    RAD <--> MC[MeshCore<br/>simple_repeater<br/><i>unmodified</i>]
+    MC <--> CTL[Control channel<br/>CLI · status JSON]
+    RAD -->|every packet| OBS[Observer<br/>MQTT uplink]
+    CTL <--> MQ[(Tezuka<br/>mosquitto)]
+    MQ <--> UI[Dashboard page]
+  end
+  N1 <-. LoRa .-> AD
+  OBS -->|WSS 443, Ed25519 token| AN[(LetsMesh / MeshCore<br/>analyzers)]
+```
+
+* **`src/dsp`** contains the LoRa PHY: modulator, and a receiver that syncs on the preamble, estimates CFO and timing, decodes the header and payload, and estimates SNR and RSSI. It's verified on air against real MeshCore nodes, and in loopback across the full BW × SF × CR matrix.
+* **`src/radio`** is `SDRRadio`, a `mesh::Radio` implementation. It picks the sample rate per bandwidth (exactly 4 samples per chip, decimated by an integer), with an IF offset away from DC. It scores packets the same way MeshCore's `RadioLibWrapper` does, and estimates airtime.
+* **`src/sdr`** handles AD9361 setup over libiio. It uses `libad9361` to load the FIR the chip needs below 2.08 MSPS.
+* **`src/port`** contains the Arduino/board shims that let MeshCore's code build and run as a Linux process. MeshCore's `reboot` command restarts the service.
+* **`src/control`** has the local CLI (TCP `127.0.0.1:5010`), the MQTT control channel for the dashboard, and the **observer** uplink.
+* **`tezuka/`** holds the Buildroot package, the dashboard page and a small patch for Tezuka (menu entry, start-at-boot switch, MQTT client WebSockets).
+
+## 🚀 Quick start
+
+### Option 1: firmware image (SD card)
+
+1. Download `tezuka-libre-*-meshcore.zip` from the [Releases](../../releases).
+2. Format an SD card as **FAT32** and copy everything in **`sdimg/`** to its root.
+3. Put the card in the LibreSDR, set it to boot from **SD**, and power it on.
+4. Open **http://&lt;libresdr-ip&gt;/** and go to **Application → MeshCore Repeater**. Flip **On at boot**.
+5. **Change the admin password** (Access card), then pick your region preset.
+
+> [!IMPORTANT]
+> The default MeshCore admin password is `password`. Tezuka's MQTT/dashboard is unauthenticated on your LAN by design, so keep the device on a network you trust.
+
+### Option 2: build Tezuka yourself
+
+```bash
+git clone https://github.com/F5OEO/tezuka_fw && cd tezuka_fw
+git checkout v0.3.24
+git clone https://github.com/pumatrax/meshcore-sdr ../meshcore-sdr
+../meshcore-sdr/tezuka/install.sh .        # package + dashboard page + patch
+./getbuildroot.sh
+./build.sh libre                           # -> build/libre.zip
+```
+
+Needs the usual Buildroot host tools, plus `jq`, Node.js (for the dashboard bundle) and `libclang-dev` (Maia-SDR bindings).
+
+### Option 3: run it on a PC against the LibreSDR
+
+This is handy for development. The repeater talks to the SDR over the network through `iiod`.
+
+```bash
+sudo apt install libiio-dev libad9361-dev libmosquitto-dev cmake g++
+git clone https://github.com/meshcore-dev/MeshCore third_party/MeshCore
+git -C third_party/MeshCore checkout 0ec908371c9e     # version the package is pinned to
+git clone https://github.com/rweather/arduinolibs third_party/Crypto-src
+cmake -B build && cmake --build build -j
+./build/meshcore-sdr-repeater -u ip:<libresdr-ip> -d ./meshcore-data
+```
+
+`meshcore-sdr-repeater --help` lists the options: RX gain or AGC, RSSI calibration, sample rate and IF override, CLI port, MQTT broker, and battery mV.
+
+## 🌍 Internet reporting (observer)
+
+Normal MeshCore hardware has to choose between being a repeater or an observer. **This does both at once.** Every packet the radio hears or sends is published once:
+
+| Topic | Content |
+|---|---|
+| `meshcore/{IATA}/{PUBKEY}/packets` | `origin`, `origin_id`, `timestamp`, `direction`, `packet_type`, `route`, `len`, `payload_len`, `raw` hex, `SNR`, `RSSI`, `score`, `duration`, MeshCore packet `hash` |
+| `meshcore/{IATA}/{PUBKEY}/status` | online/offline (with last will), radio, firmware, uptime, noise floor, counters (every 5 min) |
+
+Login uses the analyzers' token scheme: username `v1_<PUBKEY>`, and a JWT-style token **signed by the repeater's own MeshCore Ed25519 identity**, so no separate key is needed. Presets are included for LetsMesh US and MeshCore Canada, and any MQTT broker works (TCP or WebSockets, TLS optional). The observer waits for NTP before connecting, because tokens and TLS need the right time.
+
+Payload format follows [Cisien/meshcoretomqtt](https://github.com/Cisien/meshcoretomqtt) and [agessaman/meshcore-packet-capture](https://github.com/agessaman/meshcore-packet-capture).
+
+## 🧪 Status
+
+| | |
+|---|---|
+| ✅ On air, SF7 / 62.5 kHz | Received and relayed real MeshCore traffic; admin login from the app; adverts seen by nodes |
+| ✅ Runs on the LibreSDR | About 9% CPU on the Zynq-7020 at 62.5 kHz |
+| ✅ Loopback, all modes | Every BW 7.8–500 kHz × SF5–12 × CR 4/5 and 4/8, 0 failures |
+| ✅ Observer | Token verified by an independent Ed25519 implementation; MQTT and WebSockets tested |
+| 🟡 SF5 / SF6 | Implemented from Semtech's time-on-air framing; **not yet verified against a real radio** |
+| 🟡 RSSI calibration | Approximate; noise floor reads low |
+| ℹ️ TX power | About +7 dBm max from the AD9361 (no PA on the LibreSDR) |
+
+> [!NOTE]
+> This is an experimental, amateur project. You are responsible for operating within your local ISM-band rules (frequency, power, duty cycle).
+
+## 🙏 Credits
+
+* **[MeshCore](https://github.com/meshcore-dev/MeshCore)** by the MeshCore developers (MIT). The repeater *is* their code.
+* **[Tezuka](https://github.com/F5OEO/tezuka_fw)** by **F5OEO / Evariste** (GPL-3.0). The firmware, dashboard and SD-boot setup this builds on. Consider [sponsoring](https://github.com/sponsors/F5OEO).
+* **[arduinolibs Crypto](https://github.com/rweather/arduinolibs)** by Rhys Weatherley (MIT), as used by MeshCore.
+* **Analog Devices** [libiio](https://github.com/analogdevicesinc/libiio) / [libad9361-iio](https://github.com/analogdevicesinc/libad9361-iio).
+* **[hz12opensource/libresdr](https://github.com/hz12opensource/libresdr)** for the LibreSDR hardware support.
+* The MeshCore community observer tools, for the MQTT format.
+
+## 📄 License
+
+The code in this repository is under the **MIT License** (see [LICENSE](LICENSE)). `tezuka/patches/` modifies files of tezuka_fw and is licensed **GPL-3.0** like Tezuka. MeshCore and the other dependencies are fetched at build time under their own licenses.
