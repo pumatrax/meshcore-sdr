@@ -172,6 +172,7 @@ Payload format follows [Cisien/meshcoretomqtt](https://github.com/Cisien/meshcor
 | ✅ Loopback, all modes | Every BW 7.8–500 kHz × SF5–12 × CR 4/5 and 4/8, 0 failures |
 | ✅ Observer | Token verified by an independent Ed25519 implementation; MQTT and WebSockets tested |
 | 🟡 SF5 / SF6 | Implemented from Semtech's time-on-air framing; **not yet verified against a real radio** |
+| ✅ Busy-channel reception | Packets from nodes talking through the repeater decode cleanly while it relays (the RX stream no longer loses samples while a reply is being built); live `rx_gaps` counter |
 | ✅ LTE calibration | 4 cells in 12–20 s on bands 12/13/14; cells agree within 0.003 ppm; after Apply the error reads 0.008 ppm |
 | 🟡 RSSI calibration | Approximate; noise floor reads low |
 | ℹ️ TX power | About +7 dBm max from the AD9361 (no PA on the LibreSDR) |

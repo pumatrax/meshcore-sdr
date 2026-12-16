@@ -32,6 +32,7 @@ struct RadioStatus {
   double rx_gain_db = 0;   // gain in use now
   bool rx_agc = false;
   uint32_t n_overloads = 0;
+  uint32_t n_rx_gaps = 0, rx_gap_ms = 0;
   uint32_t n_recv = 0, n_sent = 0, n_recv_errors = 0, n_tx_airtime_ms = 0;
   bool transmitting = false, receiving = false;
   std::string hw_model, uri;
@@ -109,6 +110,7 @@ private:
   int tx_power_dbm_ = 10;
   std::unique_ptr<lora::Receiver> rx_;
   std::unique_ptr<lora::Modulator> mod_;
+  std::mutex mod_mu_;            // guards mod_ only: building a waveform must never stall RX
 
   std::thread rx_thread_, tx_thread_;
   std::atomic<bool> running_{false};
@@ -127,6 +129,14 @@ private:
   std::atomic<float> noise_floor_dbm_{-120};
   std::atomic<float> current_dbfs_{-100};
   std::atomic<float> cur_gain_db_{60};   // what the AD9361 is using (follows the AGC)
+  // Diagnostics: while /tmp/mc_capture exists, every packet's samples and the gain readings
+  // around it are written to /tmp/mc_capture/ (see saveCapture).
+  std::atomic<bool> capture_on_{false};
+  std::atomic<uint32_t> n_rx_gaps_{0}, rx_gap_ms_{0};   // DMA overruns: lost RX samples
+  std::mutex gt_mu_;
+  std::deque<std::pair<double, float>> gain_trace_;   // (seconds since RX start, gain dB)
+  unsigned capture_seq_ = 0;
+  void saveCapture(const lora::RxPacket& p);
   std::mutex ev_mu_;
   std::deque<RxEvent> events_;
   std::atomic<uint32_t> n_overloads_{0};

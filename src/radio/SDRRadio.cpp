@@ -5,6 +5,10 @@
 #include <cstdio>
 #include <algorithm>
 #include <ctime>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <sched.h>
 
 static uint64_t nowMs() {
   return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -47,6 +51,7 @@ bool SDRRadio::init(const sdr::SdrConfig& cfg, std::string& err) {
   sdr::SdrConfig c = cfg;
   if (c.sample_rate <= 0) c.sample_rate = 1e6;
   if (c.if_offset <= 0) c.if_offset = c.sample_rate / 4;
+  if (c.kernel_buffers == 0) c.kernel_buffers = 32;   // ~0.5 s of slack before the DMA drops samples
   if (!dev_.open(c, err)) return false;
   cur_gain_db_ = (float)dev_.readRxGain();
   applyRatePlan();
@@ -69,10 +74,12 @@ void SDRRadio::shutdown() {
 
 void SDRRadio::rebuildModem() {
   std::lock_guard<std::mutex> lk(modem_mu_);
+  std::lock_guard<std::mutex> lm(mod_mu_);
   params_.preamble = params_.sf <= 8 ? 32 : 16;   // same as MeshCore's preambleLengthForSF()
   const auto& c = dev_.config();
   rx_.reset(new lora::Receiver(params_, c.sample_rate, c.if_offset,
                                [this](const lora::RxPacket& p) { onPacket(p); }));
+  rx_->setCapture(capture_on_.load());
   mod_.reset(new lora::Modulator(params_, c.sample_rate, c.if_offset));
 }
 
@@ -141,6 +148,7 @@ int SDRRadio::recvRaw(uint8_t* bytes, int sz) {
     events_.push_back(e);
     while (events_.size() > 40) events_.pop_front();
   }
+  if (!p.iq.empty()) saveCapture(p);
   if (!p.crc_ok) { n_recv_errors_++; return 0; }
   n_recv_++;
   last_snr_ = p.snr_db;
@@ -151,8 +159,35 @@ int SDRRadio::recvRaw(uint8_t* bytes, int sz) {
   return n;
 }
 
+// Writes NNN-ok|fail.cf32 (complex float, 4 samples per chip) and NNN.txt (packet facts and
+// the AD9361 gain readings during it) to /tmp/mc_capture, keeping the newest 40 packets.
+void SDRRadio::saveCapture(const lora::RxPacket& p) {
+  unsigned n = capture_seq_++;
+  char base[96];
+  snprintf(base, sizeof base, "/tmp/mc_capture/%03u-%s", n % 1000, p.crc_ok ? "ok" : "fail");
+  std::string f = std::string(base) + ".cf32";
+  if (FILE* fp = fopen(f.c_str(), "wb")) { fwrite(p.iq.data(), sizeof(lora::cf), p.iq.size(), fp); fclose(fp); }
+  f = std::string(base) + ".txt";
+  if (FILE* fp = fopen(f.c_str(), "w")) {
+    fprintf(fp, "ok=%d len=%zu snr=%.2f dbfs=%.2f cfo_hz=%.1f t_start=%.4f t_end=%.4f rate4=%.0f\n", p.crc_ok,
+            p.payload.size(), p.snr_db, p.rssi_dbfs, p.cfo_hz, p.t_start, p.t_end, params_.bw * 4);
+    std::lock_guard<std::mutex> g(gt_mu_);
+    for (auto& e : gain_trace_)
+      if (e.first > p.t_start - 0.3 && e.first < p.t_end + 0.1) fprintf(fp, "gain %.4f %.0f\n", e.first, e.second);
+    fclose(fp);
+  }
+  if (n >= 40) {   // drop the capture from 40 packets ago
+    unsigned old = n - 40;
+    for (const char* k : {"ok", "fail"}) {
+      snprintf(base, sizeof base, "/tmp/mc_capture/%03u-%s", old % 1000, k);
+      unlink((std::string(base) + ".cf32").c_str());
+      unlink((std::string(base) + ".txt").c_str());
+    }
+  }
+}
+
 uint32_t SDRRadio::getEstAirtimeFor(int len_bytes) {
-  std::lock_guard<std::mutex> lk(modem_mu_);
+  std::lock_guard<std::mutex> lk(mod_mu_);
   return (uint32_t)std::ceil(mod_->frameSeconds(len_bytes) * 1000.0);
 }
 
@@ -179,7 +214,7 @@ bool SDRRadio::startSendRaw(const uint8_t* bytes, int len) {
   if (tx_busy_.load()) return false;
   std::vector<sdr::cf> w;
   {
-    std::lock_guard<std::mutex> lk(modem_mu_);
+    std::lock_guard<std::mutex> lk(mod_mu_);
     w = mod_->modulate(bytes, len);
   }
   {
@@ -237,13 +272,47 @@ void SDRRadio::txThread() {
 }
 
 void SDRRadio::rxThread() {
+  // The AD9361 DMA drops samples (an arbitrary amount) whenever every queued kernel buffer is
+  // full, which shifts the symbol timing in the middle of a packet. Run this thread ahead of
+  // ordinary processes so it is never that late.
+  {
+    sched_param sp{};
+    sp.sched_priority = 20;
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
+      fprintf(stderr, "SDRRadio: no real-time priority for RX (not root?)\n");
+  }
   std::vector<sdr::cf> blk;
   bool was_guarded = false;
+  // Lost samples show up as wall-clock time running ahead of the samples received.
+  uint64_t n_samples = 0, t_first = 0, t_prev = 0;
+  double lag_prev_min = 1e9, lag_min = 1e9;
+  int nblk = 0;
   while (running_) {
     if (!dev_.readBlock(blk)) {
       fprintf(stderr, "SDRRadio: RX read failed\n");
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      t_first = 0;
       continue;
+    }
+    {
+      uint64_t now = nowMs();
+      if (t_first == 0) { t_first = now; n_samples = 0; lag_prev_min = lag_min = 1e9; nblk = 0; }
+      else if (now - t_prev > 100) fprintf(stderr, "SDRRadio: RX thread stalled %llu ms\n", (unsigned long long)(now - t_prev));
+      t_prev = now;
+      n_samples += blk.size();
+      // wall time minus sample time: constant while nothing is lost (plus queueing delay)
+      double lag = (now - t_first) / 1000.0 - (double)n_samples / dev_.config().sample_rate;
+      if (lag < lag_min) lag_min = lag;
+      if (++nblk >= 64) {                  // ~1 s: compare this second's minimum with the last
+        if (lag_prev_min < 1e8 && lag_min > lag_prev_min + 0.02) {
+          n_rx_gaps_++;
+          rx_gap_ms_ += (uint32_t)((lag_min - lag_prev_min) * 1000);
+          fprintf(stderr, "SDRRadio: RX samples lost (~%.0f ms)\n", (lag_min - lag_prev_min) * 1000);
+        }
+        lag_prev_min = lag_min;
+        lag_min = 1e9;
+        nblk = 0;
+      }
     }
     bool guarded = tx_busy_.load() || nowMs() < rx_guard_until_ms_.load();
     std::lock_guard<std::mutex> lk(modem_mu_);
@@ -255,6 +324,20 @@ void SDRRadio::rxThread() {
     if (was_guarded) { rx_->reset(); was_guarded = false; }
     // With AGC the gain moves on its own: track it (a sysfs read, ~60 per second) so RSSI stays in dBm.
     if (dev_.rxAgc()) cur_gain_db_ = (float)dev_.readRxGain();
+    {
+      static int chk = 0;
+      if (++chk >= 64) {
+        chk = 0;
+        struct stat sb;
+        bool on = stat("/tmp/mc_capture", &sb) == 0 && S_ISDIR(sb.st_mode);
+        if (on != capture_on_.load()) { capture_on_ = on; rx_->setCapture(on); }
+      }
+      if (capture_on_.load()) {
+        std::lock_guard<std::mutex> g(gt_mu_);
+        gain_trace_.emplace_back((double)rx_->samplesIn() / dev_.config().sample_rate, cur_gain_db_.load());
+        while (gain_trace_.size() > 400) gain_trace_.pop_front();
+      }
+    }
     rx_->process(blk.data(), blk.size());
     // in-channel power estimate for RSSI / LBT uses the receiver's noise tracker
     float nf = rx_->noiseFloorDbfs();
@@ -282,6 +365,8 @@ RadioStatus SDRRadio::status() {
   s.rx_gain_db = cur_gain_db_.load();
   s.rx_agc = dev_.rxAgc();
   s.n_overloads = n_overloads_.load();
+  s.n_rx_gaps = n_rx_gaps_.load();
+  s.rx_gap_ms = rx_gap_ms_.load();
   s.n_recv = n_recv_; s.n_sent = n_sent_; s.n_recv_errors = n_recv_errors_;
   s.n_tx_airtime_ms = tx_airtime_ms_.load();
   s.transmitting = tx_busy_.load();

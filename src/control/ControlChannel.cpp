@@ -352,11 +352,11 @@ std::string statusJson() {
            p->node_lon, p->airtime_factor);
   std::string out = buf;
   snprintf(buf, sizeof buf,
-           "\"sdr\":{\"hw\":\"%s\",\"uri\":\"%s\",\"rx_gain_db\":%.1f,\"rx_agc\":%s,\"overloads\":%u,"
+           "\"sdr\":{\"hw\":\"%s\",\"uri\":\"%s\",\"rx_gain_db\":%.1f,\"rx_agc\":%s,\"overloads\":%u,\"rx_gaps\":%u,\"rx_gap_ms\":%u,"
            "\"noise_floor_dbm\":%.1f,\"last_rssi\":%.1f,"
            "\"last_snr\":%.2f,\"temp_c\":%.1f,\"transmitting\":%s,\"tx_airtime_ms\":%u},",
            jsonEscape(rs.hw_model).c_str(), jsonEscape(rs.uri).c_str(), rs.rx_gain_db, rs.rx_agc ? "true" : "false",
-           rs.n_overloads, rs.noise_floor_dbm, rs.last_rssi, rs.last_snr,
+           rs.n_overloads, rs.n_rx_gaps, rs.rx_gap_ms, rs.noise_floor_dbm, rs.last_rssi, rs.last_snr,
            rs.temp_c > -100 && rs.temp_c < 200 ? rs.temp_c : 0.0f, rs.transmitting ? "true" : "false", rs.n_tx_airtime_ms);
   out += buf;
   // Every MeshCore repeater setting the app can change (CLI names in comments), read directly

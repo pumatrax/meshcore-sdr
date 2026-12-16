@@ -28,6 +28,7 @@ struct RxPacket {
   float cfo_hz = 0;
   double t_start = 0;     // seconds since receiver start (first preamble sample)
   double t_end = 0;
+  std::vector<cf> iq;     // the packet at 4 samples/chip, only when Receiver::setCapture(true)
 };
 
 class Modulator {
@@ -51,6 +52,7 @@ public:
   // Discard any partially received packet (e.g. while transmitting).
   void reset();
   bool busy() const;          // preamble detected, packet in progress
+  void setCapture(bool on);   // attach each packet's samples (4/chip) to RxPacket::iq
   float noiseFloorDbfs() const { return noise_dbfs_; }
   uint64_t samplesIn() const { return n_in_; }
 private:

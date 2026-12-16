@@ -181,21 +181,37 @@ public:
   }
 
   // Demodulate count symbols starting at r.data0. Returns false if buffer too short.
+  // Tracks the residual offset symbol by symbol: transmitters drift (crystal warming during
+  // the packet) and a fraction of a bin is enough to flip symbols, which CR 4/5 cannot correct.
+  // A timing slip looks the same after dechirping, so this follows both.
   bool symbols(const cf* z, long len1, const SyncResult& r, int first, int count,
                std::vector<uint16_t>& out, double* snr_lin_acc = nullptr) {
     const int N = N_;
+    double trk = 0;                       // residual offset in bins, added to r.cfo
     for (int k = first; k < first + count; k++) {
       long s = r.data0 + (long)k * N;
       if (s < 0 || s + N > len1) return false;
+      const double c = r.cfo + trk;
       for (int n = 0; n < N; n++) {
-        double ph = -2 * M_PI * r.cfo * (double)(s + n) / N;
+        double ph = -2 * M_PI * c * (double)(s + n) / N;
         buf_[n] = z[(size_t)(s + n) * OS] * std::conj(uc_[n]) * cf((float)std::cos(ph), (float)std::sin(ph));
       }
       fft_.forward(buf_.data());
       int kk = 0; float m = -1, sum = 0;
       for (int i = 0; i < N; i++) { float a = std::norm(buf_[i]); sum += a; if (a > m) { m = a; kk = i; } }
       out.push_back((uint16_t)((kk - r.ref_bin + N) % N));
-      if (snr_lin_acc) *snr_lin_acc += m / ((sum - m) / (N - 1) + 1e-12f);
+      float q = m / ((sum - m) / (N - 1) + 1e-12f);
+      if (snr_lin_acc) *snr_lin_acc += q;
+      // Fractional position of the peak (Jacobsen's estimator), then a gentle loop update.
+      if (q > 8) {
+        std::complex<double> a(buf_[(kk + N - 1) % N]), b(buf_[kk]), d(buf_[(kk + 1) % N]);
+        std::complex<double> den = 2.0 * b - a - d;
+        if (std::abs(den) > 1e-12) {
+          double delta = std::real((a - d) / den);
+          delta = std::max(-0.5, std::min(0.5, delta));
+          trk += 0.25 * delta;
+        }
+      }
     }
     return true;
   }
@@ -235,12 +251,12 @@ bool demodBuffer(const std::vector<cf>& y4, const Params& p, RxPacket& out) {
   int nsym = symbolCount(h.len, h.cr, h.has_crc, p);
   long len1 = (long)((y4.size() - r.phase) / OS);
   double snr = 0;
-  std::vector<uint16_t> raw = hs;
-  if (!dm.symbols(y4.data() + r.phase, len1, r, 8, nsym - 8, raw, &snr)) return false;
+  std::vector<uint16_t> raw;
+  if (!dm.symbols(y4.data() + r.phase, len1, r, 0, nsym, raw, &snr)) return false;
   DecodeResult d = decode(raw, p);
   out.payload = d.payload; out.crc_ok = d.crc_ok; out.cr = d.cr;
   out.cfo_hz = (float)(r.cfo * p.bw / p.N());
-  out.snr_db = (float)(10 * std::log10(std::max(1e-9, snr / std::max(1, nsym - 8))) - 10 * std::log10((double)p.N()));
+  out.snr_db = (float)(10 * std::log10(std::max(1e-9, snr / std::max(1, nsym))) - 10 * std::log10((double)p.N()));
   return d.header_ok;
 }
 
@@ -276,6 +292,7 @@ struct Receiver::Impl {
   HeaderInfo hdr;
   std::vector<uint16_t> hdr_syms;
   float* noise_out;
+  bool capture = false;
 
   Impl(const Params& p_, double fs_, double foff_, Callback cb_, float* nout)
       : p(p_), fs(fs_), foff(foff_), cb(std::move(cb_)), N(p_.N()), dm(p_), noise_out(nout) {
@@ -380,17 +397,17 @@ struct Receiver::Impl {
     long len1 = (len4 - sr.phase) / OS;
     const cf* z = cap.data() + off + sr.phase;
     int nsym = symbolCount(hdr.len, hdr.cr, hdr.has_crc, p);
-    std::vector<uint16_t> raw = hdr_syms;
+    std::vector<uint16_t> raw;
     double snr = 0;
     RxPacket pk;
-    if (dm.symbols(z, len1, sr, 8, nsym - 8, raw, &snr)) {
+    if (dm.symbols(z, len1, sr, 0, nsym, raw, &snr)) {
       DecodeResult d = decode(raw, p);
       if (d.header_ok) {
         pk.payload = std::move(d.payload);
         pk.crc_ok = d.crc_ok;
         pk.cr = d.cr;
         pk.cfo_hz = (float)(sr.cfo * p.bw / N);
-        double s = snr / std::max(1, nsym - 8);
+        double s = snr / std::max(1, nsym);
         pk.snr_db = (float)(10 * std::log10(std::max(1e-9, s)) - 10 * std::log10((double)N));
         // in-channel power over the data portion
         double pw = 0; long cnt = 0;
@@ -401,6 +418,7 @@ struct Receiver::Impl {
         double rate4 = p.bw * OS;
         pk.t_start = (double)(pkt_start4 + (uint64_t)std::max(0L, sr.data0 - (long)(sr.pre_len + 4.25 + p.extraSyncSymbols()) * N) * OS) / rate4;
         pk.t_end = (double)(pkt_start4 + (uint64_t)(sr.data0 + (long)nsym * N) * OS) / rate4;
+        if (capture) pk.iq.assign(cap.begin() + off, cap.end());
         if (cb) cb(pk);
       }
     }
@@ -459,5 +477,6 @@ Receiver::~Receiver() = default;
 void Receiver::process(const cf* x, size_t n) { n_in_ += n; d_->process(x, n); }
 void Receiver::reset() { d_->toSearch(); }
 bool Receiver::busy() const { return d_->st != Impl::SEARCH; }
+void Receiver::setCapture(bool on) { d_->capture = on; }
 
 }  // namespace lora
