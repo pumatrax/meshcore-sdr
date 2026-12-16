@@ -51,11 +51,7 @@ It ships as a package for **F5OEO's Tezuka firmware**, so the rest of the SDR ke
 
 <table>
 <tr>
-<td colspan="2"><img src="docs/screenshots/06-map.png" alt="Map of heard nodes"><br><sub><b>Map:</b> every node whose advert the repeater heard, with neighbour links (square = repeater, round = companion/room, white ring = heard directly)</sub></td>
-</tr>
-<tr>
-<td colspan="2"><img src="docs/screenshots/07-heard-receptions.png" alt="Heard nodes and recent receptions"><br><sub><b>Heard nodes &amp; recent receptions:</b> hops and SNR per node; every decoded packet with its type, RSSI, SNR and the AGC gain it arrived at (CRC failures and ADC overloads are flagged)</sub></td>
-</tr>
+<td colspan="2"><img src="docs/screenshots/06-dashboard.png" alt="Traffic, neighbours, map, heard nodes and recent receptions"><br><sub><b>Live view:</b> traffic (0 CRC errors, AGC), neighbours, a map of every node heard with neighbour links, heard nodes with hops and SNR, and every decoded packet with its RSSI, SNR and the gain it arrived at</sub></td>
 <tr>
 <td width="50%"><img src="docs/screenshots/04-radio-node.png" alt="Radio and node settings"><br><sub><b>Radio & node:</b> region presets, every bandwidth and spreading factor, TX power, name, location, advert intervals</sub></td>
 <td width="50%"><img src="docs/screenshots/02-all-settings.png" alt="All repeater settings"><br><sub><b>All settings:</b> airtime, delays, flood limits, loop detection, path hash size, CAD, interference threshold, privacy</sub></td>
