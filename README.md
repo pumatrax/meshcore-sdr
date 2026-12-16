@@ -38,10 +38,13 @@ It ships as a package for **F5OEO's Tezuka firmware**, so the rest of the SDR ke
 |---|---|
 | 📻 **Every MeshCore radio mode** | All bandwidths from 7.8 to 500 kHz, SF5–SF12, CR 4/5–4/8, US/EU presets or custom. LDRO follows the same rule as RadioLib/MeshCore. |
 | 🔁 **Real repeater** | Unmodified MeshCore `simple_repeater`: flood and direct routing, ACL and admin/guest logins, neighbours, regions, stats. |
-| 🖥️ **Dashboard page** | Status, traffic, neighbours, radio presets, name and location, **every** repeater setting the MeshCore app can edit, passwords, live CLI console. |
+| 🖥️ **Dashboard page** | Status, traffic, neighbours, radio presets, name and location, **every** repeater setting the MeshCore app can edit, passwords, live CLI console. One-click advert, discover, clock sync and restart. |
+| 🗺️ **Map & heard nodes** | Every advert the repeater hears (signature-checked) goes into a node list that survives restarts: names, type, hops, SNR/RSSI, and an OpenStreetMap map with neighbour links. Neighbours get their names and are re-discovered automatically after a restart. |
+| 📶 **Receiver health** | Automatic gain (AD9361 slow-attack AGC) by default, or a fixed gain, saved across restarts. A live log of the last 40 receptions shows CRC failures and **ADC overload** per packet, so you can tell a bad link from a receiver that is too hot. |
+| 🎯 **LTE frequency calibration** | Calibrates the AD9361's reference oscillator against LTE base stations (±0.05 ppm, GPS-locked) in about 15 s, from Tezuka's Calibrate page. Works in North America, where GSM-based Kalibrate has nothing to lock to. |
 | 🌍 **Internet reporting (observer)** | Built-in MQTT uplink in the community observer format (`meshcore/{IATA}/{PUBKEY}/packets`, signed-token login), so it feeds the **LetsMesh** and **MeshCore Canada** analyzers while it keeps repeating. |
 | 🔋 **Mains powered** | Reports a fixed "full" battery to the mesh (configurable), so apps don't flag it as dying. |
-| 🛡️ **Settings guard** | If another app retunes the AD9361, the repeater restores its LO, rates, gain and ports within seconds. |
+| 🛡️ **Settings guard** | If another app retunes the AD9361, the repeater restores its LO, rates, gain and ports within seconds. When you turn it off, Maia SDR gets its own settings and frame rate back. |
 | 💾 **Risk-free install** | Boots from the SD card like stock Tezuka; your flash is untouched. |
 
 ## 🖼️ Screenshots
@@ -54,7 +57,29 @@ It ships as a package for **F5OEO's Tezuka firmware**, so the rest of the SDR ke
 <tr>
 <td colspan="2"><img src="docs/screenshots/03-observer.png" alt="Internet reporting (observer)"><br><sub><b>Internet reporting:</b> up to three MQTT servers with presets for LetsMesh and MeshCore Canada, signed with the repeater's own identity</sub></td>
 </tr>
+<tr>
+<td colspan="2"><img src="docs/screenshots/05-lte-calibration.png" alt="LTE frequency calibration"><br><sub><b>LTE calibration</b> (Calibrate → Kalibrate from RF): four towers agreeing to 0.003–0.07 ppm; Apply now, or save for every boot</sub></td>
+</tr>
 </table>
+
+## 🎯 LTE frequency calibration
+
+The LibreSDR's 40 MHz crystal was **3.1 ppm** off out of the box: about 2.9 kHz at 915 MHz. Tezuka's Kalibrate uses GSM base stations, which are gone in the US. `ltecal` uses LTE instead:
+
+1. Scans the 100 kHz carrier raster of the chosen bands (common carrier centres first) for the **PSS** sync signal, with a coarse frequency grid wide enough for the crystal's tolerance. A cell counts when its PSS repeats 5 ms later.
+2. Records about 200 ms of each cell and measures the offset from the **cyclic prefix of every OFDM symbol**, re-acquiring the timing every 5 ms, then refines it with the PSS phase from one half-frame to the next. Whole-subcarrier aliases (a neighbouring carrier that half-correlates) are tested and rejected.
+3. Takes the median over the cells and drops outliers. **Apply** writes the corrected `xo_correction` and retunes the LOs (it lasts until reboot); **Save for every boot** stores it in the U-Boot environment.
+
+It also runs from the shell: `ltecal --bands 13,12,14,5,71` (add `--apply` to correct and re-measure, `-v` for details, `--selftest` for a synthetic-signal check). The MeshCore repeater is paused while it runs, and the radio is handed back as it was.
+
+## 🧰 Tezuka fixes included
+
+These come with the patch, and help whether or not you run the repeater:
+
+- **Kalibrate (GSM)** gets a Stop button and time limits; before, a scan where there is no GSM ran forever and held the receiver.
+- **Spectrum / Signal Classifier stay smooth** after visiting Radio Astronomy (it set the spectrometer to 1 frame/s and never set it back).
+- **Maia SDR page:** Maia's own *Back* link opened a second dashboard inside the frame; it is hidden there now.
+- **Radio tools share the AD9361 cleanly:** the repeater, `kal` and `ltecal` save and restore Maia's settings, and never leave it at a rate it cannot run.
 
 ## 🧭 How it fits together
 
@@ -147,6 +172,7 @@ Payload format follows [Cisien/meshcoretomqtt](https://github.com/Cisien/meshcor
 | ✅ Loopback, all modes | Every BW 7.8–500 kHz × SF5–12 × CR 4/5 and 4/8, 0 failures |
 | ✅ Observer | Token verified by an independent Ed25519 implementation; MQTT and WebSockets tested |
 | 🟡 SF5 / SF6 | Implemented from Semtech's time-on-air framing; **not yet verified against a real radio** |
+| ✅ LTE calibration | 4 cells in 12–20 s on bands 12/13/14; cells agree within 0.003 ppm; after Apply the error reads 0.008 ppm |
 | 🟡 RSSI calibration | Approximate; noise floor reads low |
 | ℹ️ TX power | About +7 dBm max from the AD9361 (no PA on the LibreSDR) |
 

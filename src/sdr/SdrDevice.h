@@ -21,10 +21,12 @@ struct SdrConfig {
   double sample_rate = 1e6;      // shared RX/TX baseband rate (SDRRadio picks it per LoRa bandwidth)
   double if_offset = 250e3;      // LoRa channel sits this far above the LOs (keeps it off DC / LO leakage)
   double rf_bandwidth = 500e3;   // analog filter bandwidth
-  double rx_gain_db = 60;        // manual RX gain; < -50 selects slow_attack AGC
+  double rx_gain_db = -100;      // manual RX gain 0..73 dB; < -50 selects slow_attack AGC (default)
   std::string rx_port = "A_BALANCED";
   std::string tx_port = "A";
   size_t rx_block = 16384;       // samples per RX refill (16 ms at 1 MSPS)
+  unsigned kernel_buffers = 0;   // RX DMA blocks queued in the kernel (0 = libiio default, 4);
+                                 // fewer means less stale data to drop after a retune
 };
 
 class SdrDevice {
@@ -37,14 +39,20 @@ public:
   // Change the baseband plan at runtime (follow with setFrequency: the LO depends on if_offset).
   bool setSampleRate(double fs, double if_offset, double rf_bandwidth);
   bool setTxAttenuation(double atten_db);        // 0 (max power) .. 89.75
-  bool setRxGain(double gain_db);
-  double rxGain() const { return rx_gain_; }
+  bool setRxGain(double gain_db);                // < -50 selects the AD9361's slow-attack AGC
+  bool rxAgc() const { return agc_; }
+  double rxGain() const { return rx_gain_; }     // manual gain setting (meaningless while rxAgc())
+  double readRxGain();                           // gain the AD9361 is using right now (AGC or manual)
   bool txLoPower(bool on);
 
   // Blocking read of one block; returns false on error. Samples scaled to +-1.0 full scale.
   bool readBlock(std::vector<cf>& out);
   // Blocking transmit of a complete waveform (amplitude <= 1.0); returns after it has left the DAC.
   bool transmit(const std::vector<cf>& wave);
+
+  // AD9361 reference clock the driver assumes (Hz, nominally 40 MHz): the XO correction.
+  long long xoCorrection();
+  bool setXoCorrection(long long hz);
 
   float temperatureC();                          // Zynq XADC die temperature, NAN if unavailable
 
@@ -66,6 +74,7 @@ private:
   iio_buffer* rx_buf_ = nullptr;
   std::vector<iio_channel*> rx_ch_, tx_ch_;
   double rx_gain_ = 0;
+  bool agc_ = false;               // not NaN in rx_gain_: the ARM build uses -ffast-math, which drops isnan()
   long long lo_hz_ = 0;            // last LO set by setFrequency (0 = not yet)
   double tx_atten_db_ = 30;
   std::string hw_model_;

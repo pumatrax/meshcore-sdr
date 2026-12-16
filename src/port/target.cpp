@@ -1,5 +1,6 @@
 #include "target.h"
 #include <cstdio>
+#include <unistd.h>
 #include <string>
 
 LinuxBoard board;
@@ -30,7 +31,11 @@ bool radio_init() {
   std::string err;
   if (!radio_driver.init(g_sdr_config, err)) {
     fprintf(stderr, "SDR init failed: %s\n", err.c_str());
-    return false;
+    // MeshCore's setup() answers a failed radio_init() with halt(), an endless busy loop: on
+    // Linux that burns a core, ignores SIGTERM and never retries. Exit instead; the init
+    // script's loop restarts us in 2 s (e.g. once another program frees the RX buffer).
+    fflush(stderr);
+    _exit(3);
   }
   radio_driver.setRssiCalibration(g_rssi_calibration);
   board.temperature_fn = [] { return radio_driver.device().temperatureC(); };

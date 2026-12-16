@@ -14,6 +14,7 @@ DAEMON=/usr/bin/meshcore-sdr-repeater
 DATA=/mnt/jffs2/meshcore
 LOG=/var/log/meshcore.log
 PIDFILE=/var/run/$NAME.pid
+SAVED=/tmp/meshcore-radio-before.json   # AD9361 state (from Maia's API) to hand back on stop
 
 [ -x "$DAEMON" ] || exit 0
 
@@ -25,6 +26,54 @@ wait_for_iio() {
 		sleep 1
 	done
 	return 1
+}
+
+phy_dir() {
+	for d in /sys/bus/iio/devices/iio:device*; do
+		[ "$(cat "$d/name" 2>/dev/null)" = ad9361-phy ] && { echo "$d"; return; }
+	done
+}
+
+# Remember how the radio was set up (Maia SDR / Tezuka pages) before the repeater takes it.
+save_radio() {
+	[ -x /usr/bin/maia-httpd ] || return 0
+	pidof meshcore-sdr-repeater >/dev/null && return 0   # already running: keep the first copy
+	curl -s -m 3 http://localhost/api/ad9361 > "$SAVED.tmp" 2>/dev/null && grep -q sampling_frequency "$SAVED.tmp" \
+		&& mv "$SAVED.tmp" "$SAVED" || rm -f "$SAVED.tmp"
+	d=$(phy_dir)
+	[ -n "$d" ] && cat "$d/out_altvoltage1_TX_LO_powerdown" > "$SAVED.txlo" 2>/dev/null
+}
+
+# Give the radio back: the repeater loaded a FIR for its 1 MSPS rate and left its own
+# frequency, rate and gain. Restore what Maia had, through Maia's API so it knows the
+# rate, then reset the spectrometer frame rate (Tezuka's Spectrum pages use it).
+restore_radio() {
+	[ -x /usr/bin/maia-httpd ] || return 0
+	# No saved copy (e.g. the repeater was started by hand): start from what is set now.
+	[ -s "$SAVED" ] || curl -s -m 3 http://localhost/api/ad9361 > "$SAVED" 2>/dev/null
+	grep -q sampling_frequency "$SAVED" 2>/dev/null || { rm -f "$SAVED"; return 0; }
+	# Below ~2.08 MSPS the AD9361 only works with a FIR, which Maia does not load. A saved
+	# rate that low is the repeater's own (left by an unclean stop), not Maia's: give Maia
+	# a rate it can run instead, keeping the frequency and gain.
+	sr=$(sed -n 's/.*"sampling_frequency":\([0-9]*\).*/\1/p' "$SAVED")
+	if [ -z "$sr" ] || [ "$sr" -lt 2083334 ]; then
+		sed -i -e 's/"sampling_frequency":[0-9.]*/"sampling_frequency":2500000/' \
+			-e 's/"rx_rf_bandwidth":[0-9.]*/"rx_rf_bandwidth":2000000/' \
+			-e 's/"tx_rf_bandwidth":[0-9.]*/"tx_rf_bandwidth":2000000/' "$SAVED"
+	fi
+	d=$(phy_dir)
+	patch_ad9361() {
+		curl -s -m 3 -o /dev/null -X PATCH http://localhost/api/ad9361 -H 'Content-Type: application/json' -d @"$SAVED"
+	}
+	patch_ad9361
+	[ -n "$d" ] && echo 0 > "$d/in_out_voltage_filter_fir_en" 2>/dev/null
+	patch_ad9361
+	[ -n "$d" ] && [ -s "$SAVED.txlo" ] && cat "$SAVED.txlo" > "$d/out_altvoltage1_TX_LO_powerdown" 2>/dev/null
+	fps=$(cat /tmp/spectro_fps 2>/dev/null)
+	case "$fps" in ''|*[!0-9]*) fps=20 ;; esac
+	curl -s -m 3 -o /dev/null -X PATCH http://localhost/api/spectrometer -H 'Content-Type: application/json' \
+		-d "{\"output_sampling_frequency\": $fps}"
+	rm -f "$SAVED" "$SAVED.txlo"
 }
 
 start() {
@@ -39,6 +88,7 @@ start() {
 		return 1
 	fi
 	mkdir -p "$DATA"
+	save_radio
 	ARGS="$(timeout 3 fw_printenv -n meshcore_args 2>/dev/null)"
 	: > "$LOG"
 	start-stop-daemon -S -q -b -m -p "$PIDFILE" --exec /bin/sh -- -c \
@@ -51,6 +101,9 @@ stop() {
 	start-stop-daemon -K -q -p "$PIDFILE"
 	rm -f "$PIDFILE"
 	killall -q meshcore-sdr-repeater
+	n=10
+	while pidof meshcore-sdr-repeater >/dev/null && [ $n -gt 0 ]; do sleep 0.3; n=$((n - 1)); done
+	restore_radio
 	echo "OK"
 }
 

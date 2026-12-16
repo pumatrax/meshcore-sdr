@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <algorithm>
+#include <ctime>
 
 static uint64_t nowMs() {
   return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -47,6 +48,7 @@ bool SDRRadio::init(const sdr::SdrConfig& cfg, std::string& err) {
   if (c.sample_rate <= 0) c.sample_rate = 1e6;
   if (c.if_offset <= 0) c.if_offset = c.sample_rate / 4;
   if (!dev_.open(c, err)) return false;
+  cur_gain_db_ = (float)dev_.readRxGain();
   applyRatePlan();
   dev_.setFrequency(freq_hz_);
   setTxPower((int8_t)tx_power_dbm_);
@@ -91,7 +93,11 @@ void SDRRadio::setTxPower(int8_t dbm) {
   dev_.setTxAttenuation(max_out - dbm);
 }
 
-bool SDRRadio::setRxGain(double db) { return dev_.setRxGain(db); }
+bool SDRRadio::setRxGain(double db) {
+  bool ok = dev_.setRxGain(db);
+  cur_gain_db_ = (float)dev_.readRxGain();
+  return ok;
+}
 
 uint32_t SDRRadio::getRngSeed() {
   uint32_t s = 0;
@@ -101,9 +107,7 @@ uint32_t SDRRadio::getRngSeed() {
 }
 
 float SDRRadio::toDbm(float dbfs) const {
-  double g = dev_.rxGain();
-  if (std::isnan(g)) g = 60;
-  return (float)(dbfs + rssi_cal_ - g);
+  return dbfs + rssi_cal_ - cur_gain_db_.load();
 }
 
 float SDRRadio::getCurrentRSSI() { return toDbm(current_dbfs_.load()); }
@@ -120,6 +124,22 @@ int SDRRadio::recvRaw(uint8_t* bytes, int sz) {
     if (rx_q_.empty()) return 0;
     p = std::move(rx_q_.front());
     rx_q_.pop_front();
+  }
+  {
+    RxEvent e;
+    e.time = (long)time(nullptr);
+    e.ok = p.crc_ok;
+    e.len = (int)p.payload.size();
+    e.header = p.crc_ok && !p.payload.empty() ? p.payload[0] : 0;
+    e.snr = p.snr_db;
+    e.rssi_dbfs = p.rssi_dbfs;
+    e.rssi_dbm = toDbm(p.rssi_dbfs);
+    e.gain_db = cur_gain_db_.load();
+    e.overload = p.rssi_dbfs > -4.0f;   // a full-scale chirp is 0 dBFS: within 4 dB means the ADC clips
+    if (e.overload) n_overloads_++;
+    std::lock_guard<std::mutex> lk(ev_mu_);
+    events_.push_back(e);
+    while (events_.size() > 40) events_.pop_front();
   }
   if (!p.crc_ok) { n_recv_errors_++; return 0; }
   n_recv_++;
@@ -233,12 +253,19 @@ void SDRRadio::rxThread() {
       continue;
     }
     if (was_guarded) { rx_->reset(); was_guarded = false; }
+    // With AGC the gain moves on its own: track it (a sysfs read, ~60 per second) so RSSI stays in dBm.
+    if (dev_.rxAgc()) cur_gain_db_ = (float)dev_.readRxGain();
     rx_->process(blk.data(), blk.size());
     // in-channel power estimate for RSSI / LBT uses the receiver's noise tracker
     float nf = rx_->noiseFloorDbfs();
     current_dbfs_ = nf;
     noise_floor_dbm_ = toDbm(nf);
   }
+}
+
+std::vector<RxEvent> SDRRadio::recentRx() {
+  std::lock_guard<std::mutex> lk(ev_mu_);
+  return std::vector<RxEvent>(events_.begin(), events_.end());
 }
 
 RadioStatus SDRRadio::status() {
@@ -252,7 +279,9 @@ RadioStatus SDRRadio::status() {
   s.last_rssi = last_rssi_;
   s.last_snr = last_snr_;
   s.temp_c = dev_.temperatureC();
-  s.rx_gain_db = dev_.rxGain();
+  s.rx_gain_db = cur_gain_db_.load();
+  s.rx_agc = dev_.rxAgc();
+  s.n_overloads = n_overloads_.load();
   s.n_recv = n_recv_; s.n_sent = n_sent_; s.n_recv_errors = n_recv_errors_;
   s.n_tx_airtime_ms = tx_airtime_ms_.load();
   s.transmitting = tx_busy_.load();

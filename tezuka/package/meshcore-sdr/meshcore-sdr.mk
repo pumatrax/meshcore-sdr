@@ -32,10 +32,12 @@ define MESHCORE_SDR_ADD_PORT
 endef
 MESHCORE_SDR_POST_EXTRACT_HOOKS += MESHCORE_SDR_ADD_PORT
 
-# Only the repeater goes on the device (the CMake project also builds test tools).
+# The repeater, and ltecal (LTE frequency calibration for Tezuka's Calibrate page). The
+# CMake project also builds test tools that stay off the device.
 define MESHCORE_SDR_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/sdr/meshcore-sdr-repeater \
 		$(TARGET_DIR)/usr/bin/meshcore-sdr-repeater
+	$(INSTALL) -D -m 0755 $(@D)/sdr/ltecal $(TARGET_DIR)/usr/bin/ltecal
 endef
 
 define MESHCORE_SDR_INSTALL_INIT_SYSV

@@ -60,6 +60,80 @@ function mcAgo(secs) {
   return `${Math.round(secs / 86400)} d ago`;
 }
 
+// MeshCore payload types (Packet.h) for the receptions list.
+const MC_PTYPE = ["Request", "Response", "Text msg", "ACK", "Advert", "Group text", "Group data", "Anon request",
+  "Path", "Trace", "Multipart", "Control", "?", "?", "?", "Raw"];
+const MC_ROUTE = ["T-flood", "Flood", "Direct", "T-direct"];
+const MC_NODE_COLOR = { repeater: "#f5b301", companion: "#5bb1f5", room: "#c68bff", sensor: "#4cd08a", unknown: "#999" };
+
+// Web Mercator, in pixels at zoom z (256 px tiles).
+const mcProj = (lat, lon, z) => {
+  const s = 256 * Math.pow(2, z);
+  const r = (Math.max(-85, Math.min(85, lat)) * Math.PI) / 180;
+  return [((lon + 180) / 360) * s, ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * s];
+};
+
+// Small slippy map from OpenStreetMap tiles (no library): fits every point, +/- zoom,
+// lines from this repeater to its direct neighbours. Tiles load in the viewer's browser.
+function McMap({ points, self, links }) {
+  const ref = useRefMC(null);
+  const [w, setW] = useStateMC(900);
+  const [dz, setDz] = useStateMC(0);
+  useEffectMC(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setW(el.clientWidth || 900));
+    ro.observe(el);
+    setW(el.clientWidth || 900);
+    return () => ro.disconnect();
+  }, []);
+  const H = 440;
+  const all = self ? [...points, self] : points;
+  if (all.length === 0) return null;
+  let z = 16;
+  for (; z > 2; z--) {
+    const xy = all.map((p) => mcProj(p.lat, p.lon, z));
+    const xs = xy.map((q) => q[0]), ys = xy.map((q) => q[1]);
+    if (Math.max(...xs) - Math.min(...xs) <= w - 120 && Math.max(...ys) - Math.min(...ys) <= H - 100) break;
+  }
+  z = Math.max(2, Math.min(18, z + dz));
+  const xy = all.map((p) => mcProj(p.lat, p.lon, z));
+  const cx = (Math.max(...xy.map((q) => q[0])) + Math.min(...xy.map((q) => q[0]))) / 2;
+  const cy = (Math.max(...xy.map((q) => q[1])) + Math.min(...xy.map((q) => q[1]))) / 2;
+  const ox = cx - w / 2, oy = cy - H / 2;
+  const n = Math.pow(2, z);
+  const tiles = [];
+  for (let tx = Math.floor(ox / 256); tx <= Math.floor((ox + w) / 256); tx++)
+    for (let ty = Math.floor(oy / 256); ty <= Math.floor((oy + H) / 256); ty++)
+      if (ty >= 0 && ty < n) tiles.push([tx, ty]);
+  const at = (p) => { const q = mcProj(p.lat, p.lon, z); return [q[0] - ox, q[1] - oy]; };
+  const sp = self ? at(self) : null;
+  return (
+    <div ref={ref} style={{ position: "relative", height: H, overflow: "hidden", borderRadius: "var(--r-sm)", background: "#0e1116" }}>
+      {tiles.map(([tx, ty]) => (
+        <img key={`${tx}/${ty}`} alt="" draggable={false} src={`https://tile.openstreetmap.org/${z}/${((tx % n) + n) % n}/${ty}.png`}
+          style={{ position: "absolute", left: tx * 256 - ox, top: ty * 256 - oy, width: 256, height: 256, filter: "invert(0.92) hue-rotate(180deg) brightness(0.9) contrast(0.9)" }} />
+      ))}
+      <svg width={w} height={H} style={{ position: "absolute", left: 0, top: 0, pointerEvents: "none" }}>
+        {sp && links.map((p, i) => { const q = at(p); return <line key={i} x1={sp[0]} y1={sp[1]} x2={q[0]} y2={q[1]} stroke="#f5b301" strokeWidth="2" strokeDasharray="6 4" opacity="0.8" />; })}
+      </svg>
+      {points.map((p) => { const q = at(p); const c = MC_NODE_COLOR[p.type] || "#999"; return (
+        <div key={p.key} title={`${p.name || p.key.slice(0, 8)} · ${p.type} · ${p.hops === 0 ? "direct" : p.hops > 0 ? p.hops + " hops" : "direct route"} · ${mcAgo(p.heard_secs_ago)} · SNR ${p.snr} dB`}
+          style={{ position: "absolute", left: q[0] - 7, top: q[1] - 7, display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}>
+          <span style={{ width: 14, height: 14, borderRadius: p.type === "repeater" ? 3 : 7, background: c, border: p.hops === 0 ? "2px solid #fff" : "2px solid #0008", boxShadow: "0 0 6px #000a" }} />
+          <span style={{ fontSize: 11.5, color: "#fff", textShadow: "0 0 3px #000, 0 0 3px #000" }}>{p.name || p.key.slice(0, 8)}</span>
+        </div>); })}
+      {sp && <div title="This repeater" style={{ position: "absolute", left: sp[0] - 10, top: sp[1] - 10, width: 20, height: 20, borderRadius: 10, background: "#f5b301", border: "3px solid #fff", boxShadow: "0 0 10px #f5b301" }} />}
+      <div style={{ position: "absolute", right: 10, top: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+        <button className="btn ghost" style={{ padding: "2px 10px" }} onClick={() => setDz(dz + 1)}>+</button>
+        <button className="btn ghost" style={{ padding: "2px 10px" }} onClick={() => setDz(dz - 1)}>−</button>
+      </div>
+      <div style={{ position: "absolute", right: 6, bottom: 4, fontSize: 10.5, color: "#ccc", textShadow: "0 0 3px #000" }}>
+        © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" style={{ color: "#ccc" }}>OpenStreetMap</a> contributors</div>
+    </div>
+  );
+}
+
 function MeshCorePage({ d }) {
   const mc = d.meshcore || {};
   const st = mc.status || null;
@@ -115,6 +189,7 @@ function MeshCorePage({ d }) {
     setNodeDirty(false);
   };
 
+  const [gainDraft, setGainDraft] = useStateMC(null);   // null = follow the device
   const [adminPw, setAdminPw] = useStateMC("");
   const [guestPw, setGuestPw] = useStateMC("");
 
@@ -146,10 +221,13 @@ function MeshCorePage({ d }) {
   const pk = st ? st.pubkey : "";
   const pkts = (st && st.packets) || {};
   const sdr = (st && st.sdr) || {};
+  // The repeater hears its own adverts echoed back by neighbours; leave itself out of the lists.
+  const heard = st ? (st.nodes || []).filter((x) => x.key.toUpperCase() !== String(st.pubkey || "").toUpperCase()) : [];
   const status = !enabled && !online ? ["neutral", "Disabled"] : online ? ["ok", "Running"] : ["warn", "Not running"];
 
   return (
     <div className="page">
+      <style>{`.mc-fill{align-self:stretch;display:flex;flex-direction:column}.mc-fill>div:last-child{flex:1;display:flex;flex-direction:column}`}</style>
       <div className="grid-12">
         <Card title="MeshCore repeater" sub={st ? `${st.firmware} · MeshCore simple_repeater on the AD9361 (software LoRa)` : "MeshCore simple_repeater on the AD9361 (software LoRa)"}
           className="span-12" right={<div style={{ display: "flex", gap: 12, alignItems: "center" }}>
@@ -171,9 +249,17 @@ function MeshCorePage({ d }) {
               <div className="kv"><span>Neighbours</span><b className="mono">{st.neighbors.length}</b></div>
             </div>
           )}
+          {st && <div style={{ display: "flex", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
+            <button className="btn ghost" onClick={() => send("advert")}><Icon name="rf" size={16} />Flood advert</button>
+            <button className="btn ghost" onClick={() => send("advert.zerohop")}><Icon name="rf" size={16} />Zero-hop advert</button>
+            <button className="btn ghost" onClick={() => send("discover.neighbors")}><Icon name="rf" size={16} />Discover neighbours</button>
+            <button className="btn ghost" onClick={() => send(`time ${Math.floor(Date.now() / 1000)}`)}><Icon name="clock" size={16} />Set clock from browser</button>
+            <button className="btn ghost" onClick={() => send("clear stats")}><Icon name="refresh" size={16} />Clear statistics</button>
+            <button className="btn ghost" onClick={() => send("reboot")}><Icon name="refresh" size={16} />Restart repeater</button>
+          </div>}
         </Card>
 
-        {st && <Card title="Traffic" sub="Since the repeater started" className="span-7">
+        {st && <Card title="Traffic" sub="Since the repeater started" className="span-7 mc-fill">
           <div className="kv-grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
             <div className="kv"><span>Received</span><b className="mono">{pkts.recv ?? "—"}</b></div>
             <div className="kv"><span>Sent</span><b className="mono">{pkts.sent ?? "—"}</b></div>
@@ -183,21 +269,109 @@ function MeshCorePage({ d }) {
             <div className="kv"><span>Last RSSI / SNR</span><b className="mono">{sdr.last_rssi?.toFixed(0)} dBm / {sdr.last_snr?.toFixed(1)} dB</b></div>
             <div className="kv"><span>Noise floor</span><b className="mono">{sdr.noise_floor_dbm?.toFixed(0)} dBm</b></div>
             <div className="kv"><span>TX airtime</span><b className="mono">{((sdr.tx_airtime_ms || 0) / 1000).toFixed(1)} s</b></div>
-            <div className="kv"><span>RX gain</span><b className="mono">{sdr.rx_gain_db < -50 ? "AGC" : `${sdr.rx_gain_db} dB`}</b></div>
+            <div className="kv"><span>RX gain</span><b className="mono">{sdr.rx_agc ? `Auto · ${Math.round(sdr.rx_gain_db)} dB` : `${Math.round(sdr.rx_gain_db)} dB`}</b></div>
+            <div className="kv"><span>Overloaded packets</span><b className="mono" style={sdr.overloads ? { color: "var(--warn, #f5b301)" } : null}>{sdr.overloads ?? 0}</b></div>
             <div className="kv"><span>AD9361 temp</span><b className="mono">{sdr.temp_c?.toFixed(1)} °C</b></div>
             <div className="kv"><span>Transmitting</span><b>{sdr.transmitting ? "Yes" : "No"}</b></div>
-            <div className="kv"><span>Hardware</span><b>{sdr.hw}</b></div>
           </div>
         </Card>}
 
-        {st && <Card title="Neighbours" sub="Repeaters heard directly (zero hop)" className="span-5" pad={false}>
-          {st.neighbors.length === 0 ? <p className="dim" style={{ padding: 18 }}>None heard yet.</p> : (
+        {st && <Card title="Neighbours" sub="Repeaters heard directly (zero hop)" className="span-5 mc-fill" pad={false}>
+          {(() => {
+            const byPrefix = (id) => heard.find((x) => x.key.startsWith(id.toUpperCase()));
+            const isNb = (x) => st.neighbors.some((n) => x.key.startsWith(n.id.toUpperCase()));
+            const direct = heard.filter((x) => x.hops === 0 && !isNb(x));
+            const snrPct = (v) => Math.max(4, Math.min(100, ((v + 20) / 35) * 100));   // -20 .. +15 dB
+            const snrCol = (v) => (v >= 5 ? "#4cd08a" : v >= -5 ? "#f5b301" : "#ff6b6b");
+            return <>
+              <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10 }}>
+                {st.neighbors.length === 0 ? <p className="dim" style={{ margin: 6 }}>No neighbouring repeaters heard yet. Press Discover.</p> :
+                  st.neighbors.map((n) => {
+                    const h = byPrefix(n.id);
+                    const name = n.name || (h && h.name);
+                    return (
+                      <div key={n.id} style={{ border: "1px solid var(--border-soft)", borderRadius: 10, padding: "10px 12px", background: "rgba(255,255,255,0.02)" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+                          <b style={{ fontSize: 14 }}>{name || <span className="dim" style={{ fontWeight: 400 }}>(no advert heard yet)</span>}</b>
+                          <span className="mono dim">{n.id}</span>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8 }}>
+                          <div style={{ flex: 1, height: 6, borderRadius: 3, background: "var(--border-soft)" }}>
+                            <div style={{ width: snrPct(n.snr) + "%", height: "100%", borderRadius: 3, background: snrCol(n.snr) }} />
+                          </div>
+                          <span className="mono" style={{ minWidth: 64, textAlign: "right" }}>{n.snr.toFixed(1)} dB</span>
+                        </div>
+                        <div className="dim" style={{ fontSize: 12, marginTop: 6, display: "flex", gap: 14, flexWrap: "wrap" }}>
+                          <span>Heard {mcAgo(n.heard_secs_ago)}</span>
+                          {h && h.rssi != null && <span>RSSI {h.rssi} dBm</span>}
+                          {h && <span>{h.count} advert{h.count === 1 ? "" : "s"}</span>}
+                          {h && h.lat != null && <span>Location {h.lat.toFixed(3)}, {h.lon.toFixed(3)}</span>}
+                        </div>
+                      </div>);
+                  })}
+              </div>
+              <div style={{ padding: "2px 14px 12px", flex: 1 }}>
+                <div className="dim" style={{ fontSize: 12, fontWeight: 600, margin: "4px 0 6px" }}>Other nodes heard directly ({direct.length})</div>
+                {direct.length === 0 ? <p className="dim" style={{ fontSize: 12, margin: 0 }}>Companions and room servers heard with no hops show up here once they advert.</p> :
+                  direct.slice(0, 8).map((x) => (
+                    <div key={x.key} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12.5, padding: "4px 0", borderBottom: "1px solid var(--border-soft)" }}>
+                      <span><span style={{ color: MC_NODE_COLOR[x.type] }}>●</span> {x.name || x.key.slice(0, 8)}</span>
+                      <span className="mono dim">{x.snr} dB · {mcAgo(x.heard_secs_ago)}</span>
+                    </div>))}
+              </div>
+              <div style={{ padding: "10px 14px", borderTop: "1px solid var(--border-soft)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <span className="dim" style={{ fontSize: 12 }}>Rebuilt automatically after a restart.</span>
+                <button className="btn ghost" onClick={() => send("discover.neighbors")}><Icon name="rf" size={16} />Discover</button>
+              </div>
+            </>;
+          })()}
+        </Card>}
+
+        {st && <Card title="Map" className="span-12" pad={false}
+          sub={`Nodes whose adverts this repeater heard (${heard.length}; ${heard.filter((x) => x.lat != null).length} share a location). Square = repeater, round = companion/room/sensor, white ring = heard directly, dashed line = neighbour.`}>
+          {(() => {
+            const nodes = heard.filter((x) => x.lat != null);
+            const self = st.lat || st.lon ? { lat: st.lat, lon: st.lon } : null;
+            const nb = new Set(st.neighbors.map((x) => x.id.toUpperCase()));
+            const links = nodes.filter((x) => [...nb].some((id) => x.key.startsWith(id)));
+            return nodes.length === 0 && !self ? (
+              <p className="dim" style={{ padding: 18 }}>No locations yet. Nodes appear when the repeater hears an advert that shares a location.
+                {" "}Set this repeater's latitude/longitude (Node card) to put it on the map too.</p>
+            ) : <div style={{ padding: 12 }}><McMap points={nodes} self={self} links={links} />
+              {!self && <p className="dim" style={{ marginTop: 8 }}>Tip: set this repeater's latitude/longitude in the Node card to show it and its neighbour links.</p>}</div>;
+          })()}
+        </Card>}
+
+        {st && heard.length > 0 && <Card title="Heard nodes" sub="Every node whose advert was heard, newest first (hops 0 = heard directly)" className="span-6" pad={false}>
+          <div style={{ maxHeight: 360, overflowY: "auto" }}>
             <table className="ver-table compact">
-              <thead><tr><th>ID</th><th>Heard</th><th>SNR</th></tr></thead>
-              <tbody>{st.neighbors.map((n) => (
-                <tr key={n.id}><td className="mono">{n.id}</td><td>{mcAgo(n.heard_secs_ago)}</td><td className="mono">{n.snr.toFixed(1)} dB</td></tr>
+              <thead><tr><th>Name</th><th>Type</th><th>Hops</th><th>Heard</th><th>SNR</th></tr></thead>
+              <tbody>{heard.map((x) => (
+                <tr key={x.key}><td title={x.key}>{x.name || <span className="mono">{x.key.slice(0, 8)}</span>}</td>
+                  <td><span style={{ color: MC_NODE_COLOR[x.type] }}>●</span> {x.type}</td>
+                  <td className="mono">{x.hops >= 0 ? x.hops : "—"}</td><td>{mcAgo(x.heard_secs_ago)}</td><td className="mono">{x.snr.toFixed(1)}</td></tr>
               ))}</tbody>
             </table>
+          </div>
+        </Card>}
+
+        {st && <Card title="Recent receptions" sub="Last 40 packets the modem decoded, including ones that failed their CRC" className={heard.length > 0 ? "span-6" : "span-12"} pad={false}>
+          {(st.rx_log || []).length === 0 ? <p className="dim" style={{ padding: 18 }}>Nothing received yet.</p> : (
+            <div style={{ maxHeight: 360, overflowY: "auto" }}>
+              <table className="ver-table compact">
+                <thead><tr><th>Time</th><th>Result</th><th>Type</th><th>Bytes</th><th>RSSI</th><th>SNR</th><th>Gain</th></tr></thead>
+                <tbody>{[...st.rx_log].reverse().map((e, i) => (
+                  <tr key={i}>
+                    <td className="mono">{new Date(e.t * 1000).toLocaleTimeString()}</td>
+                    <td>{e.ok ? <span style={{ color: "#4cd08a" }}>OK</span> : <span style={{ color: "#ff6b6b" }}>CRC fail</span>}
+                      {e.overload && <span title="Signal at the top of the ADC range: the receiver is overloaded. Lower the RX gain or use Auto." style={{ color: "#f5b301" }}> · overload</span>}</td>
+                    <td>{e.ok ? `${MC_PTYPE[e.type] || e.type} · ${MC_ROUTE[e.route] || ""}` : "—"}</td>
+                    <td className="mono">{e.len}</td>
+                    <td className="mono">{e.rssi} dBm</td><td className="mono">{e.snr.toFixed(1)}</td><td className="mono">{e.gain}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
           )}
         </Card>}
 
@@ -225,6 +399,26 @@ function MeshCorePage({ d }) {
             </Field>
           </div>
           {radioChanged && <p className="dim" style={{ marginTop: 12 }}>Changing frequency, bandwidth, SF or CR restarts the repeater. All nodes in a mesh must use the same settings.</p>}
+          {(() => {
+            const g = gainDraft ?? (sdr.rx_agc ? "agc" : String(Math.round(sdr.rx_gain_db)));
+            const live = sdr.rx_agc ? "agc" : String(Math.round(sdr.rx_gain_db));
+            return (
+              <div style={{ borderTop: "1px solid var(--line)", marginTop: 16, paddingTop: 12 }}>
+                <div className="form-grid">
+                  <Field label="RX gain" hint="Auto (AGC) suits nodes both close and far. Manual: lower it if packets show “overload”.">
+                    <Select value={g === "agc" ? "agc" : "manual"} onChange={(v) => setGainDraft(v === "agc" ? "agc" : (g === "agc" ? "40" : g))}
+                      options={[{ v: "agc", l: "Auto (AGC)" }, { v: "manual", l: "Manual" }]} />
+                  </Field>
+                  <Field label={g === "agc" ? "Gain now" : "Manual gain"}>
+                    {g === "agc" ? <b className="mono">{Math.round(sdr.rx_gain_db)} dB</b>
+                      : <Slider value={Number(g)} min={0} max={73} step={1} onChange={(v) => setGainDraft(String(v))} unit=" dB" />}
+                  </Field>
+                </div>
+                <button className="btn ghost" style={{ marginTop: 10 }} disabled={g === live}
+                  onClick={() => { send(`sdr gain ${g}`); setGainDraft(null); }}>Set RX gain (applies now, saved)</button>
+              </div>
+            );
+          })()}
         </Card>}
 
         {st && node && <Card title="Node" sub="Identity and advertising" className="span-6"
@@ -236,11 +430,6 @@ function MeshCorePage({ d }) {
             <Field label="Longitude"><TextInput value={node.lon} onChange={(v) => editNode("lon", v)} /></Field>
             <Field label="Zero-hop advert interval" hint="0 = off"><TextInput value={node.advert} onChange={(v) => editNode("advert", v)} suffix="min" /></Field>
             <Field label="Flood advert interval" hint="0 = off"><TextInput value={node.flood} onChange={(v) => editNode("flood", v)} suffix="h" /></Field>
-          </div>
-          <div style={{ display: "flex", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
-            <button className="btn ghost" onClick={() => send("advert")}><Icon name="rf" size={16} />Send flood advert</button>
-            <button className="btn ghost" onClick={() => send(`time ${Math.floor(Date.now() / 1000)}`)}><Icon name="clock" size={16} />Set clock from this browser</button>
-            <button className="btn ghost" onClick={() => send("reboot")}><Icon name="refresh" size={16} />Restart repeater</button>
           </div>
         </Card>}
 
@@ -280,16 +469,12 @@ function MeshCorePage({ d }) {
               </div>
             ))}
           </div>
-          <div style={{ display: "flex", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
-            <button className="btn ghost" onClick={() => send("advert.zerohop")}><Icon name="rf" size={16} />Zero-hop advert</button>
-            <button className="btn ghost" onClick={() => send("discover.neighbors")}><Icon name="rf" size={16} />Discover neighbours</button>
-            <button className="btn ghost" onClick={() => send("clear stats")}><Icon name="refresh" size={16} />Clear statistics</button>
-          </div>
         </Card>}
 
         {st && obs && <Card title="Internet reporting (observer)" className="span-12"
           sub="Reports every packet this node hears and sends, plus its status, to MQTT analyzer sites (meshcore/IATA/public key/...). Repeating is unaffected."
           right={<Toggle on={obs.enabled} onChange={(v) => obsSet("enabled", v ? "on" : "off")} labels={["Off", "Reporting"]} />}>
+          {obs.problem && <div style={{ marginBottom: 12 }}><Pill tone="warn" dot>{obs.problem}</Pill></div>}
           <div className="form-grid" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
             <Field label="Region code (IATA)" hint="Nearest airport, e.g. JFK. Required.">
               <TextInput value={obsVal("iata", obs.iata)} onChange={(v) => setObsDraft({ ...obsDraft, iata: v.toUpperCase() })} maxLength={4} />

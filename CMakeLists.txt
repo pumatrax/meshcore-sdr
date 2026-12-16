@@ -53,6 +53,7 @@ add_executable(meshcore-sdr-repeater
   src/sdr/SdrDevice.cpp
   src/control/ControlChannel.cpp
   src/control/Observer.cpp
+  src/control/NodeDb.cpp
   ${MC}/src/Dispatcher.cpp ${MC}/src/Identity.cpp ${MC}/src/Mesh.cpp ${MC}/src/Packet.cpp ${MC}/src/Utils.cpp
   ${MC}/src/helpers/CommonCLI.cpp ${MC}/src/helpers/ClientACL.cpp ${MC}/src/helpers/IdentityStore.cpp
   ${MC}/src/helpers/AdvertDataHelpers.cpp ${MC}/src/helpers/TxtDataHelpers.cpp ${MC}/src/helpers/RegionMap.cpp
@@ -93,3 +94,13 @@ else()
 endif()
 
 install(TARGETS meshcore-sdr-repeater RUNTIME DESTINATION bin)
+
+# ltecal: measure/correct the AD9361 XO against LTE base stations (Tezuka Calibrate page)
+add_executable(ltecal tools/ltecal.cpp src/sdr/SdrDevice.cpp)
+target_include_directories(ltecal PRIVATE src)
+target_link_libraries(ltecal loradsp iio)
+if(AD9361_LIBRARY AND AD9361_INCLUDE_DIR)
+  target_compile_definitions(ltecal PRIVATE HAVE_LIBAD9361=1)
+  target_include_directories(ltecal PRIVATE ${AD9361_INCLUDE_DIR})
+  target_link_libraries(ltecal ${AD9361_LIBRARY})
+endif()

@@ -5,9 +5,11 @@
 #endif
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <unistd.h>
 
 namespace sdr {
 
@@ -84,9 +86,29 @@ bool SdrDevice::open(const SdrConfig& cfg, std::string& err) {
     iio_channel_enable(c); rx_ch_.push_back(c);
     iio_channel_enable(t); tx_ch_.push_back(t);
   }
+  if (cfg.kernel_buffers) iio_device_set_kernel_buffers_count(rx_dev_, cfg.kernel_buffers);
   rx_buf_ = iio_device_create_buffer(rx_dev_, cfg.rx_block, false);
   if (!rx_buf_) { err = "cannot create RX buffer"; close(); return false; }
   return true;
+}
+
+// Maia SDR (Tezuka) turns its spectrometer frame rate into "FFTs per frame" for the sample
+// rate in use when the rate is set through its API. A rate change made here behind its
+// back leaves that count stale (e.g. ~0.5 frames/s at 1 MSPS), which also slows Tezuka's
+// Spectrum pages. Re-send the requested frame rate so Maia recomputes it. On the device only.
+static void maiaFollowRate(const std::string& uri) {
+  if (uri != "local:" || access("/usr/bin/maia-httpd", X_OK) != 0) return;
+  int fps = 20;
+  if (FILE* f = fopen("/tmp/spectro_fps", "r")) {   // the dashboard's chosen rate
+    int v;
+    if (fscanf(f, "%d", &v) == 1 && v > 0 && v <= 1000) fps = v;
+    fclose(f);
+  }
+  char cmd[320];
+  snprintf(cmd, sizeof cmd,
+           "(sleep 1; curl -s -m 3 -o /dev/null -X PATCH http://localhost/api/spectrometer "
+           "-H 'Content-Type: application/json' -d '{\"output_sampling_frequency\": %d}') >/dev/null 2>&1 &", fps);
+  if (system(cmd) != 0) {}
 }
 
 bool SdrDevice::applyBase() {
@@ -105,6 +127,7 @@ bool SdrDevice::applyBase() {
   ok &= wrLL(txc, "rf_bandwidth", (long long)cfg_.rf_bandwidth);
   ok &= wrStr(rxc, "rf_port_select", cfg_.rx_port);
   ok &= wrStr(txc, "rf_port_select", cfg_.tx_port);
+  maiaFollowRate(cfg_.uri);
   return ok;
 }
 
@@ -145,7 +168,7 @@ std::string SdrDevice::enforceSettings() {
   }
   if (rdLL(rxlo, "powerdown", v) && v != 0) { what += " rx-lo-off"; wrLL(rxlo, "powerdown", 0); }
   if (rdStr(rxc, "gain_control_mode", str)) {
-    bool want_agc = std::isnan(rx_gain_);
+    bool want_agc = agc_;
     if (want_agc ? str != "slow_attack"
                  : (str != "manual" || (rdDbl(rxc, "hardwaregain", g) && std::fabs(g - rx_gain_) > 0.6))) {
       what += " rx-gain";
@@ -182,18 +205,38 @@ bool SdrDevice::setRxGain(double gain_db) {
   std::lock_guard<std::recursive_mutex> lk(attr_mu_);
   iio_channel* rxc = phyChan(phy_tx_, "voltage0", false);
   if (gain_db < -50) {
-    rx_gain_ = NAN;
+    agc_ = true;
     return wrStr(rxc, "gain_control_mode", "slow_attack");
   }
-  if (gain_db > 73) gain_db = 73;
+  if (!(gain_db <= 73)) gain_db = 73;
   if (gain_db < -1) gain_db = -1;
+  agc_ = false;
   rx_gain_ = gain_db;
   return wrStr(rxc, "gain_control_mode", "manual") && wrDbl(rxc, "hardwaregain", gain_db);
+}
+
+double SdrDevice::readRxGain() {
+  std::lock_guard<std::recursive_mutex> lk(attr_mu_);
+  double g;
+  if (rdDbl(phyChan(phy_tx_, "voltage0", false), "hardwaregain", g)) return g;
+  return agc_ ? 60 : rx_gain_;
 }
 
 bool SdrDevice::txLoPower(bool on) {
   std::lock_guard<std::recursive_mutex> lk(attr_mu_);
   return wrLL(phyChan(phy_tx_, "altvoltage1", true), "powerdown", on ? 0 : 1);
+}
+
+long long SdrDevice::xoCorrection() {
+  std::lock_guard<std::recursive_mutex> lk(attr_mu_);
+  long long v = 0;
+  if (!phy_tx_ || iio_device_attr_read_longlong(phy_tx_, "xo_correction", &v) < 0) return 0;
+  return v;
+}
+
+bool SdrDevice::setXoCorrection(long long hz) {
+  std::lock_guard<std::recursive_mutex> lk(attr_mu_);
+  return phy_tx_ && iio_device_attr_write_longlong(phy_tx_, "xo_correction", hz) >= 0;
 }
 
 bool SdrDevice::readBlock(std::vector<cf>& out) {

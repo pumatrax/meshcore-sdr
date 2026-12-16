@@ -15,11 +15,23 @@
 #include <mutex>
 #include <thread>
 
+// One reception attempt (good or failed CRC), for the dashboard's "recent receptions" list.
+struct RxEvent {
+  long time = 0;          // unix time
+  bool ok = false;
+  int len = 0;
+  uint8_t header = 0;     // MeshCore packet header byte (good packets)
+  float snr = 0, rssi_dbm = 0, rssi_dbfs = 0, gain_db = 0;
+  bool overload = false;  // signal at the top of the ADC range: likely clipped
+};
+
 struct RadioStatus {
   double freq_mhz = 0, bw_khz = 0;
   int sf = 0, cr = 0, tx_power_dbm = 0;
   float noise_floor_dbm = 0, last_rssi = 0, last_snr = 0, temp_c = 0;
-  double rx_gain_db = 0;
+  double rx_gain_db = 0;   // gain in use now
+  bool rx_agc = false;
+  uint32_t n_overloads = 0;
   uint32_t n_recv = 0, n_sent = 0, n_recv_errors = 0, n_tx_airtime_ms = 0;
   bool transmitting = false, receiving = false;
   std::string hw_model, uri;
@@ -66,7 +78,7 @@ public:
   uint32_t getPacketsRecv() const { return n_recv_; }
   uint32_t getPacketsRecvErrors() const { return n_recv_errors_; }
   uint32_t getPacketsSent() const { return n_sent_; }
-  void resetStats() { n_recv_ = n_sent_ = n_recv_errors_ = 0; }
+  void resetStats() { n_recv_ = n_sent_ = n_recv_errors_ = 0; n_overloads_ = 0; }
   bool supportsRxBoostedGain() const { return false; }
   bool setRxBoostedGainMode(bool) { return false; }
   bool getRxBoostedGainMode() const { return false; }
@@ -75,6 +87,7 @@ public:
 
   // ---- extras for the web UI / status
   RadioStatus status();
+  std::vector<RxEvent> recentRx();      // oldest first
   bool setRxGain(double db);
   // dBm = dBFS + rssi_offset - rx_gain (calibrate against a known node)
   void setRssiCalibration(float offset_db) { rssi_cal_ = offset_db; }
@@ -113,6 +126,10 @@ private:
 
   std::atomic<float> noise_floor_dbm_{-120};
   std::atomic<float> current_dbfs_{-100};
+  std::atomic<float> cur_gain_db_{60};   // what the AD9361 is using (follows the AGC)
+  std::mutex ev_mu_;
+  std::deque<RxEvent> events_;
+  std::atomic<uint32_t> n_overloads_{0};
   float last_rssi_ = 0, last_snr_ = 0;
   float rssi_cal_ = -10.0f;   // rough default; see setRssiCalibration
   int threshold_ = 0;

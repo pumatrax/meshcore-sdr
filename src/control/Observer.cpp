@@ -373,6 +373,8 @@ std::string describe() {
     if (g_conn[i]) { up = g_conn[i]->up; err = g_conn[i]->last_error; }
     else if (g_wait_clock && g_set.enabled && b.enabled) err = "waiting for clock (NTP)";
 #endif
+    if (!up && err.empty() && g_set.enabled && b.enabled)
+      err = g_set.iata.empty() ? "needs a region code" : b.server.empty() ? "no server set" : "";
     s += std::string(i ? "," : "") + "{\"enabled\":" + (b.enabled ? "true" : "false") + ",\"name\":\"" + jsonEscape(b.name) +
          "\",\"server\":\"" + jsonEscape(b.server) + "\",\"port\":" + std::to_string(b.port) + ",\"transport\":\"" +
          (b.websockets ? "websockets" : "tcp") + "\",\"tls\":" + (b.tls ? "true" : "false") + ",\"verify\":" +
@@ -384,7 +386,15 @@ std::string describe() {
   s += "],\"presets\":[";
   for (size_t i = 0; i < sizeof kPresets / sizeof kPresets[0]; i++)
     s += std::string(i ? "," : "") + "{\"id\":\"" + kPresets[i].id + "\",\"name\":\"" + kPresets[i].name + "\"}";
-  s += "],\"topic_base\":\"" + jsonEscape("meshcore/" + g_set.iata + "/" + pubkeyHex()) + "\"}";
+  // Plain-language reason when reporting is switched on but nothing can be sent.
+  std::string problem;
+  if (g_set.enabled) {
+    bool any = false;
+    for (int i = 0; i < kSlots; i++) any |= g_set.b[i].enabled && !g_set.b[i].server.empty();
+    if (g_set.iata.empty()) problem = "Not reporting: set a region code (IATA) and press Save";
+    else if (!any) problem = "Not reporting: turn on a server below";
+  }
+  s += "],\"problem\":\"" + jsonEscape(problem) + "\",\"topic_base\":\"" + jsonEscape("meshcore/" + g_set.iata + "/" + pubkeyHex()) + "\"}";
   return s;
 }
 

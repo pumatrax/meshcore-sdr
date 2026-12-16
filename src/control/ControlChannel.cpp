@@ -2,6 +2,7 @@
 // happens on the main loop thread, through the ethernet_* hooks below.
 #include "control/ControlChannel.h"
 #include "control/Observer.h"
+#include "control/NodeDb.h"
 
 #include <Arduino.h>
 #include <helpers/nrf52/EthernetCLI.h>
@@ -14,11 +15,13 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -229,6 +232,33 @@ void deliver(const Command& c, const std::string& reply) {
 #endif
 }
 
+// RX gain chosen on the dashboard ("agc" or dB), kept in <data_dir>/sdr.conf across restarts.
+std::string sdrConfPath() { return g_config.data_dir + "/sdr.conf"; }
+
+bool applyGain(const std::string& v) {
+  double db = v == "agc" ? -100 : atof(v.c_str());
+  return radio_driver.setRxGain(db);
+}
+
+void loadSdrConf() {
+  std::ifstream f(sdrConfPath());
+  std::string line;
+  while (std::getline(f, line))
+    if (line.rfind("rx_gain=", 0) == 0) {
+      std::string v = line.substr(8);
+      fprintf(stderr, "control: RX gain %s (from sdr.conf): %s\n", v.c_str(), applyGain(v) ? "ok" : "failed");
+    }
+}
+
+void saveSdrConf(const std::string& gain) {
+  std::string tmp = sdrConfPath() + ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::trunc);
+    f << "rx_gain=" << gain << "\n";
+  }
+  rename(tmp.c_str(), sdrConfPath().c_str());
+}
+
 // Commands that belong to the SDR port rather than MeshCore. Returns true if handled.
 bool localCommand(const std::string& cmd, std::string& reply) {
   if (cmd == "status") {
@@ -236,10 +266,24 @@ bool localCommand(const std::string& cmd, std::string& reply) {
     return true;
   }
   if (observer::command(cmd, reply)) return true;
-  if (cmd.rfind("sdr gain ", 0) == 0) {
+  if (cmd.rfind("sdr gain ", 0) == 0) {   // sdr gain agc | <0..73>  (saved)
     std::string v = cmd.substr(9);
-    double db = v == "agc" ? -100 : atof(v.c_str());
-    reply = radio_driver.setRxGain(db) ? "OK" : "Err - gain not applied";
+    if (v != "agc") {
+      char b[16];
+      snprintf(b, sizeof b, "%.0f", std::max(0.0, std::min(73.0, atof(v.c_str()))));
+      v = b;
+    }
+    if (applyGain(v)) {
+      saveSdrConf(v);
+      reply = "OK - RX gain " + (v == "agc" ? std::string("automatic (AGC)") : v + " dB");
+    } else {
+      reply = "Err - gain not applied";
+    }
+    return true;
+  }
+  if (cmd == "nodes clear") {
+    nodedb::clear();
+    reply = "OK - heard-nodes list cleared";
     return true;
   }
   if (cmd.rfind("sdr batt ", 0) == 0) {
@@ -276,10 +320,17 @@ std::string statusJson() {
       char id[16];
       int secs = 0, snr4 = 0;
       if (sscanf(row.c_str(), "%15[0-9A-Fa-f]:%d:%d", id, &secs, &snr4) == 3) {
-        char item[96];
-        snprintf(item, sizeof item, "%s{\"id\":\"%s\",\"heard_secs_ago\":%d,\"snr\":%.2f}", first ? "" : ",", id, secs,
-                 snr4 / 4.0);
+        char item[160];
+        snprintf(item, sizeof item, "%s{\"id\":\"%s\",\"heard_secs_ago\":%d,\"snr\":%.2f,\"name\":\"", first ? "" : ",", id,
+                 secs, snr4 / 4.0);
         neigh += item;
+        neigh += jsonEscape(nodedb::nameFor(id)) + "\"";
+        double la, lo;
+        if (nodedb::locationFor(id, la, lo)) {
+          snprintf(item, sizeof item, ",\"lat\":%.6f,\"lon\":%.6f", la, lo);
+          neigh += item;
+        }
+        neigh += "}";
         first = false;
       }
       if (end == std::string::npos) break;
@@ -301,10 +352,12 @@ std::string statusJson() {
            p->node_lon, p->airtime_factor);
   std::string out = buf;
   snprintf(buf, sizeof buf,
-           "\"sdr\":{\"hw\":\"%s\",\"uri\":\"%s\",\"rx_gain_db\":%.1f,\"noise_floor_dbm\":%.1f,\"last_rssi\":%.1f,"
+           "\"sdr\":{\"hw\":\"%s\",\"uri\":\"%s\",\"rx_gain_db\":%.1f,\"rx_agc\":%s,\"overloads\":%u,"
+           "\"noise_floor_dbm\":%.1f,\"last_rssi\":%.1f,"
            "\"last_snr\":%.2f,\"temp_c\":%.1f,\"transmitting\":%s,\"tx_airtime_ms\":%u},",
-           jsonEscape(rs.hw_model).c_str(), jsonEscape(rs.uri).c_str(), rs.rx_gain_db, rs.noise_floor_dbm,
-           rs.last_rssi, rs.last_snr, rs.temp_c, rs.transmitting ? "true" : "false", rs.n_tx_airtime_ms);
+           jsonEscape(rs.hw_model).c_str(), jsonEscape(rs.uri).c_str(), rs.rx_gain_db, rs.rx_agc ? "true" : "false",
+           rs.n_overloads, rs.noise_floor_dbm, rs.last_rssi, rs.last_snr,
+           rs.temp_c > -100 && rs.temp_c < 200 ? rs.temp_c : 0.0f, rs.transmitting ? "true" : "false", rs.n_tx_airtime_ms);
   out += buf;
   // Every MeshCore repeater setting the app can change (CLI names in comments), read directly
   // from NodePrefs so the dashboard always shows the live values.
@@ -329,7 +382,18 @@ std::string statusJson() {
   out += "\"core\":" + jsonOrNull(cli("stats-core")) + ",";
   out += "\"radio_stats\":" + jsonOrNull(cli("stats-radio")) + ",";
   out += "\"packets\":" + jsonOrNull(cli("stats-packets")) + ",";
-  out += "\"neighbors\":" + neigh + "}";
+  out += "\"neighbors\":" + neigh + ",";
+  out += "\"nodes\":" + nodedb::json(100) + ",";
+  std::string rx = "[";
+  for (const RxEvent& e : radio_driver.recentRx()) {
+    snprintf(buf, sizeof buf,
+             "%s{\"t\":%ld,\"ok\":%s,\"len\":%d,\"type\":%d,\"route\":%d,\"snr\":%.1f,\"rssi\":%.0f,\"dbfs\":%.1f,"
+             "\"gain\":%.0f,\"overload\":%s}",
+             rx.size() > 1 ? "," : "", e.time, e.ok ? "true" : "false", e.len, e.ok ? (e.header >> 2) & 0x0F : -1,
+             e.ok ? e.header & 0x03 : -1, e.snr, e.rssi_dbm, e.rssi_dbfs, e.gain_db, e.overload ? "true" : "false");
+    rx += buf;
+  }
+  out += "\"rx_log\":" + rx + "]}";
   return out;
 }
 
@@ -339,8 +403,13 @@ using namespace control;
 
 void ethernet_start_task() {
   startTcp();
-  radio_driver.packet_tap = observer::onPacket;
+  radio_driver.packet_tap = [](bool tx, const uint8_t* raw, int len, float snr, float rssi, float score, uint32_t air) {
+    observer::onPacket(tx, raw, len, snr, rssi, score, air);
+    if (!tx) nodedb::onReceived(raw, len, snr, rssi);
+  };
   observer::begin(g_config.data_dir);
+  nodedb::begin(g_config.data_dir);
+  loadSdrConf();
 #ifdef MESHCORE_SDR_MQTT
   startMqtt();
 #endif
@@ -348,6 +417,14 @@ void ethernet_start_task() {
 
 void ethernet_loop_maintain() {
   observer::loop();
+  nodedb::maintain();
+  // MeshCore keeps neighbours in RAM only: ask the repeaters around us once after start-up
+  // (the same "discover.neighbors" the dashboard button sends) so the list refills in seconds.
+  static bool discovered = false;
+  if (!discovered && millis() > 45000UL) {
+    discovered = true;
+    fprintf(stderr, "control: start-up neighbour discovery: %s\n", cli("discover.neighbors").c_str());
+  }
 #ifdef MESHCORE_SDR_MQTT
   if (g_mqtt_up && millis() - g_last_status >= (unsigned long)g_config.status_period_ms) {
     g_last_status = millis();

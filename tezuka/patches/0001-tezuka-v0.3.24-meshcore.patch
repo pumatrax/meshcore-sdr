@@ -50,22 +50,23 @@ index 01b1cd7..2d72af7 100644
        default: return <Dashboard d={d} ver={ver} />;
      }
 diff --git a/Dashboard/bundle.py b/Dashboard/bundle.py
-index 33ba1e2..1194b42 100644
+index 33ba1e2..6520314 100644
 --- a/Dashboard/bundle.py
 +++ b/Dashboard/bundle.py
-@@ -74,6 +74,7 @@ SOURCES = [
+@@ -74,6 +74,8 @@ SOURCES = [
      ('js',  'tsanalyzer-core.js'),
      ('jsx', 'tsanalyzer.jsx'),
      ('jsx', 'rftest.jsx'),
++    ('jsx', 'ltecal.jsx'),
 +    ('jsx', 'meshcore.jsx'),
      ('jsx', 'app.jsx'),
  ]
  
 diff --git a/Dashboard/data.jsx b/Dashboard/data.jsx
-index d4eb1f0..08e3bd8 100644
+index d4eb1f0..83ad52c 100644
 --- a/Dashboard/data.jsx
 +++ b/Dashboard/data.jsx
-@@ -22,6 +22,16 @@ function applyMqtt(prev, path, raw) {
+@@ -22,6 +22,23 @@ function applyMqtt(prev, path, raw) {
      const pin = path.slice(5);
      return { ...prev, gpio: { ...prev.gpio, [pin]: raw === '1' } };
    }
@@ -79,10 +80,17 @@ index d4eb1f0..08e3bd8 100644
 +    }
 +    return { ...prev, meshcore: { ...mc, [key]: raw } };
 +  }
++  if (path.startsWith('system/ltecal/')) {
++    // LTE calibration (ltecal.jsx)
++    const key = path.slice('system/ltecal/'.length);
++    const lc = prev.ltecal || {};
++    if (key === 'log') return { ...prev, ltecal: { ...lc, log: [...(lc.log || []).slice(-199), raw] } };
++    return { ...prev, ltecal: { ...lc, [key]: raw } };
++  }
    if (path === 'system/env_count') {
      return { ...prev, envCount: parseInt(raw) };
    }
-@@ -191,6 +201,7 @@ function useLiveData(running = true) {
+@@ -191,6 +208,7 @@ function useLiveData(running = true) {
      kalibrateStatus: '', kalibrateChannels: [], kalibrateResultPpm: null, kalibrateResultPpb: null, kalibrateLog: [],
      gpsfix: null, gpsLocator: null,
      vpnEnabled: null, vpnStatus: null,
@@ -90,8 +98,91 @@ index d4eb1f0..08e3bd8 100644
    }));
  
    // MQTT connection — ws://[hostname]:9001/mqtt  or  wss://[hostname]:9002/mqtt over HTTPS
+diff --git a/Dashboard/pages1.jsx b/Dashboard/pages1.jsx
+index 97bdef3..6de6429 100644
+--- a/Dashboard/pages1.jsx
++++ b/Dashboard/pages1.jsx
+@@ -804,6 +804,9 @@ function SpectrumPage({ d }) {
+   useSpE(() => { centerHzRef.current = centerHz; sp.centerHz = centerHz; }, [centerHz]);
+   useSpE(() => { spanHzRef.current = spanHz; sp.spanHz = spanHz; }, [spanHz]);
+   useSpE(() => { vfwRef.current = vfw; }, [vfw]);
++  // Apply this page's frame interval on entry: another page (Radio Astronomy) may have
++  // left the spectrometer at 1 frame/s.
++  useSpE(() => { publishFps(d); }, []);
+   useSpE(() => { sp.gain     = gain;     }, [gain]);
+   useSpE(() => { sp.rxInput  = rxInput;  }, [rxInput]);
+ 
+diff --git a/Dashboard/pages2.jsx b/Dashboard/pages2.jsx
+index 60b64d5..ec1130f 100644
+--- a/Dashboard/pages2.jsx
++++ b/Dashboard/pages2.jsx
+@@ -2259,7 +2259,7 @@ function Kalibrate({ d }) {
+       <div className="datv-head">
+         <div className="datv-title">
+           <h1>Kalibrate from RF</h1>
+-          <span className="datv-sub mono">Scan GSM channels · calibrate XO offset</span>
++          <span className="datv-sub mono">LTE or GSM base stations · calibrate XO offset</span>
+         </div>
+         <div style={{ display: "flex", gap: "0.5em", alignItems: "center" }}>
+           <Select value={band} onChange={setBand} options={KAL_BANDS} />
+@@ -2267,10 +2267,16 @@ function Kalibrate({ d }) {
+           <span className={scanning ? "spin" : ""} style={{ display: "inline-flex" }}><Icon name={scanning ? "refresh" : "search"} size={16} /></span>
+           {scanning ? "Scanning…" : "Launch scan"}
+         </button>
++          {(scanning || calibrating) && (
++            <button className="btn ghost" onClick={() => d.publish('system/kalibrate/stop', '1')}>
++              <Icon name="power" size={16} /> Stop
++            </button>
++          )}
+         </div>
+       </div>
+ 
+       <div className="grid-12">
++        <LteCalCard d={d} />
+         <Card title="XO correction" className="span-12">
+           <div style={{ display: "flex", alignItems: "center", gap: "1.5em" }}>
+             <Field label="Current correction">
+diff --git a/Dashboard/pages3.jsx b/Dashboard/pages3.jsx
+index 657ddea..d1aad9f 100644
+--- a/Dashboard/pages3.jsx
++++ b/Dashboard/pages3.jsx
+@@ -226,12 +226,21 @@ function Architecture({ d }) {
+ // The Maia-SDR waterfall UI (package/maia-wasm) is a separate app served by
+ // maia-httpd at /waterfall/ — this page just frames it in an iframe, it
+ // doesn't duplicate any of its functionality.
++function maiaFrameLoaded(e) {
++  try {
++    const w = e.currentTarget.contentWindow;
++    if (!w.location.pathname.startsWith('/waterfall')) { w.location.replace('/waterfall/'); return; }
++    const back = w.document.querySelector('a.nav_back');
++    if (back) back.style.display = 'none';
++  } catch (err) { /* not same-origin: leave it alone */ }
++}
++
+ function MaiaSdr() {
+   return (
+     <div className="page">
+       <div className="grid-12">
+         <Card title="Maia SDR" sub="Native Maia-SDR web UI, served at /waterfall/" className="span-12" pad={false}>
+-          <iframe src="/waterfall/" title="Maia SDR" className="maiasdr-frame" />
++          <iframe src="/waterfall/" title="Maia SDR" className="maiasdr-frame" onLoad={maiaFrameLoaded} />
+         </Card>
+       </div>
+     </div>
+diff --git a/Dashboard/radioastro.jsx b/Dashboard/radioastro.jsx
+index 37e424d..af855ab 100644
+--- a/Dashboard/radioastro.jsx
++++ b/Dashboard/radioastro.jsx
+@@ -101,6 +101,7 @@ function RadioAstronomyPage({ d }) {
+     d.publish('spectro/mode', 'Average');
+     d.publish('spectro/fps', 1);
+     d.publish('rx/span', Math.round(bandwidth));
++    return () => { d.publish('spectro/fps', 25); };   // leave the other pages at full rate
+   }, []);
+ 
+   // Canvas resize
 diff --git a/board/tezuka/common/overlay_tezuka/root/api_controller.sh b/board/tezuka/common/overlay_tezuka/root/api_controller.sh
-index 1ad84b6..c0ab376 100755
+index 1ad84b6..f40e2aa 100755
 --- a/board/tezuka/common/overlay_tezuka/root/api_controller.sh
 +++ b/board/tezuka/common/overlay_tezuka/root/api_controller.sh
 @@ -328,6 +328,9 @@ dump_data () {
@@ -104,7 +195,48 @@ index 1ad84b6..c0ab376 100755
  
    # Reference clock status. On boards with the vctcxo_lock IP (VCXO_BASE
    # set at startup — see top of file), read real registers per
-@@ -995,6 +998,18 @@ parse_cmd () {
+@@ -676,6 +679,40 @@ poll_gps () {
+ #  MAIA-HTTPD REST HELPERS
+ # ============================================================
+ 
++# Radio tools that read the AD9361 themselves (kal, ltecal) cannot share it with the
++# MeshCore repeater: stop it for their run (prints 1 if it was running) and restart it.
++mc_pause () {
++  if pidof meshcore-sdr-repeater >/dev/null 2>&1; then
++    /etc/init.d/S62meshcore stop >/dev/null 2>&1; echo 1
++  fi
++}
++mc_resume () {
++  [ "$1" = "1" ] && /etc/init.d/S62meshcore start force >/dev/null 2>&1
++}
++
++# Save the AD9361 setup (through Maia's API) before a radio tool retunes it, and put it
++# back afterwards. Below ~2.08 MSPS the AD9361 needs a FIR Maia does not load: give Maia a
++# rate it can run instead of such a saved rate.
++radio_save () { curl -s -m 3 http://localhost/api/ad9361 > "$1" 2>/dev/null; }
++radio_restore () {
++  grep -q sampling_frequency "$1" 2>/dev/null || { rm -f "$1"; return 0; }
++  local sr; sr=$(sed -n 's/.*"sampling_frequency":\([0-9]*\).*/\1/p' "$1")
++  if [ -z "$sr" ] || [ "$sr" -lt 2083334 ]; then
++    sed -i -e 's/"sampling_frequency":[0-9.]*/"sampling_frequency":2500000/' \
++      -e 's/"rx_rf_bandwidth":[0-9.]*/"rx_rf_bandwidth":2000000/' \
++      -e 's/"tx_rf_bandwidth":[0-9.]*/"tx_rf_bandwidth":2000000/' "$1"
++  fi
++  curl -s -m 3 -o /dev/null -X PATCH http://localhost/api/ad9361 -H 'Content-Type: application/json' -d @"$1"
++  echo 0 > "${folder}in_out_voltage_filter_fir_en" 2>/dev/null
++  curl -s -m 3 -o /dev/null -X PATCH http://localhost/api/ad9361 -H 'Content-Type: application/json' -d @"$1"
++  local fps; fps=$(cat /tmp/spectro_fps 2>/dev/null); case "$fps" in ''|*[!0-9]*) fps=25 ;; esac
++  spectro_fps "$fps"
++  rm -f "$1"
++}
++
++# "KEY=VAL KEY=VAL ..." (ltecal output, numeric values) -> JSON object
++kv_json () { echo "$1" | awk '{o="{"; for(i=2;i<=NF;i++){split($i,a,"="); o=o (i>2?",":"") "\"" a[1] "\":" a[2]} print o "}"}'; }
++
+ spectro_fps () {
+   (
+     local http_code
+@@ -995,6 +1032,18 @@ parse_cmd () {
        fi
        publish_vpn_status &
      ;;
@@ -123,6 +255,131 @@ index 1ad84b6..c0ab376 100755
      classifier/enabled)
        if [ "$val" = "on" ]; then
          fw_setenv classifier_enabled "1" 2>/dev/null &
+@@ -1117,12 +1166,73 @@ parse_cmd () {
+         /usr/bin/mosquitto_pub -r -i "tezuka_env" \
+           -t "state/system/env/$param" -m "${result#*=}" ) &
+     ;;
++    system/ltecal/scan)
++      # LTE frequency calibration (/usr/bin/ltecal). val: comma-separated LTE band numbers.
++      [[ "$val" =~ ^[0-9,]+$ ]] || val="13,12,14,5,71"
++      (
++        LID="tezuka_ltecal_$$"
++        lpub()  { /usr/bin/mosquitto_pub    -i "$LID" -t "state/system/ltecal/$1" -m "$2"; }
++        lpub_r(){ /usr/bin/mosquitto_pub -r -i "$LID" -t "state/system/ltecal/$1" -m "$2"; }
++        rm -f /tmp/ltecal_stop
++        lpub_r "status" "scanning"; lpub_r "cells" "[]"; lpub_r "result" ""; lpub_r "progress" "0/0"
++        mc_was=$(mc_pause)
++        radio_save /tmp/ltecal-radio.json
++        cells=""
++        while IFS= read -r line; do
++          lpub "log" "$line"
++          case "$line" in
++            PROGRESS*)
++              d=${line#*done=}; d=${d%% *}; t=${line#*total=}; t=${t%% *}
++              lpub_r "progress" "$d/$t" ;;
++            CELLS*)
++              cells="${line#CELLS }"
++              lpub_r "cells" "$cells" ;;
++            RESULT*)
++              lpub_r "result" "$(kv_json "$line")" ;;
++          esac
++        done < <(timeout 300 /usr/bin/ltecal --bands "$val" --max-cells 5 --time-limit 240 2>&1)
++        radio_restore /tmp/ltecal-radio.json
++        mc_resume "$mc_was"
++        if [ -f /tmp/ltecal_stop ]; then lpub_r "status" "stopped"
++        elif [ -z "$cells" ] || [ "$cells" = "[]" ]; then lpub_r "status" "none"
++        else lpub_r "status" "done"; fi
++      ) &
++    ;;
++    system/ltecal/stop)
++      touch /tmp/ltecal_stop
++      killall ltecal 2>/dev/null
++      /usr/bin/mosquitto_pub -r -i "tezuka_ltecal_stop" -t "state/system/ltecal/status" -m "stopped"
++    ;;
++    system/ltecal/apply)
++      # val: corrected XO frequency in Hz (about 40 MHz). RAM only; Save writes the env.
++      [[ "$val" =~ ^[0-9]{8}$ ]] || return
++      (
++        echo "$val" > "${folder}xo_correction" 2>/dev/null
++        # The LO synthesizers keep what they computed from the old reference: retune them.
++        for lo in out_altvoltage0_RX_LO_frequency out_altvoltage1_TX_LO_frequency; do
++          f=$(cat "${folder}$lo" 2>/dev/null)
++          [ -n "$f" ] && { echo $((f + 1)) > "${folder}$lo"; echo "$f" > "${folder}$lo"; } 2>/dev/null
++        done
++        publish_force "system/xo_correction" "$(read_file "${folder}xo_correction")"
++        publish_force "main/freq_correction" "$(read_file "${folder}xo_correction")"
++        # A running repeater tuned with the old reference: restart it.
++        if pidof meshcore-sdr-repeater >/dev/null 2>&1; then
++          /etc/init.d/S62meshcore stop >/dev/null 2>&1; /etc/init.d/S62meshcore start force >/dev/null 2>&1
++        fi
++      ) &
++    ;;
++    system/kalibrate/stop)
++      touch /tmp/kal_stop
++      killall kal 2>/dev/null
++      /usr/bin/mosquitto_pub -r -i "tezuka_kal_stop" -t "state/system/kalibrate/status" -m "stopped"
++    ;;
+     system/kalibrate/scan)
+       (
+         KID="tezuka_kal_$$"
+         kpub()  { /usr/bin/mosquitto_pub    -i "$KID" -t "state/system/kalibrate/$1" -m "$2"; }
+         kpub_r(){ /usr/bin/mosquitto_pub -r -i "$KID" -t "state/system/kalibrate/$1" -m "$2"; }
+         kpub_r "status" "scanning"
++        rm -f /tmp/kal_stop; mc_was=$(mc_pause)
+         echo "$XO_BASE" > "${folder}xo_correction" 2>/dev/null
+         cur_gain=$(awk '{print int($1)}' "${folder}in_voltage0_hardwaregain" 2>/dev/null)
+         json="["; first=1
+@@ -1133,14 +1243,18 @@ parse_cmd () {
+             json+="{\"chan\":${BASH_REMATCH[1]},\"freq\":${BASH_REMATCH[2]},\"power\":${BASH_REMATCH[3]}}"
+             first=0
+           fi
+-        done < <(kal -s "$val" ${cur_gain:+-g "$cur_gain"} 2>&1)
+-        if [ "$first" -eq 1 ]; then
++        done < <(timeout 300 kal -s "$val" ${cur_gain:+-g "$cur_gain"} 2>&1)
++        if [ -f /tmp/kal_stop ]; then
++          kpub_r "status" "stopped"
++        elif [ "$first" -eq 1 ]; then
++          kpub "log" "No GSM channels found in $val (GSM has been switched off in many countries, e.g. the US: use LTE)"
+           kpub_r "status" "error"
+         else
+           json+="]"
+           kpub_r "channels" "$json"
+           kpub_r "status" "done"
+         fi
++        mc_resume "$mc_was"
+       ) &
+     ;;
+     system/kalibrate/run)
+@@ -1149,6 +1263,7 @@ parse_cmd () {
+         kpub()  { /usr/bin/mosquitto_pub    -i "$KID" -t "state/system/kalibrate/$1" -m "$2"; }
+         kpub_r(){ /usr/bin/mosquitto_pub -r -i "$KID" -t "state/system/kalibrate/$1" -m "$2"; }
+         kpub_r "status" "calibrating"
++        rm -f /tmp/kal_stop; mc_was=$(mc_pause)
+         echo "$XO_BASE" > "${folder}xo_correction" 2>/dev/null
+         cur_gain=$(awk '{print int($1)}' "${folder}in_voltage0_hardwaregain" 2>/dev/null)
+         ppm=""; ppb=""
+@@ -1158,7 +1273,7 @@ parse_cmd () {
+             ppm="${BASH_REMATCH[1]}"
+             ppb="${BASH_REMATCH[2]}"
+           fi
+-        done < <(kal -c "$val" ${cur_gain:+-g "$cur_gain"} 2>&1)
++        done < <(timeout 180 kal -c "$val" ${cur_gain:+-g "$cur_gain"} 2>&1)
+         if [ -n "$ppm" ]; then
+           new_xo=$(awk "BEGIN{printf \"%d\", $XO_BASE + $XO_BASE * $ppm / 1000000}")
+           echo "$new_xo" > "${folder}xo_correction" 2>/dev/null
+@@ -1168,9 +1283,12 @@ parse_cmd () {
+           kpub_r "result_ppm" "$ppm"
+           kpub_r "result_ppb" "$ppb"
+           kpub_r "status" "done"
++        elif [ -f /tmp/kal_stop ]; then
++          kpub_r "status" "stopped"
+         else
+           kpub_r "status" "error"
+         fi
++        mc_resume "$mc_was"
+       ) &
+     ;;
+     esac
 diff --git a/configs/libre_maiasdr_defconfig b/configs/libre_maiasdr_defconfig
 index db383a2..5f82c74 100644
 --- a/configs/libre_maiasdr_defconfig
