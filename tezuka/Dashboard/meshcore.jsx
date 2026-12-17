@@ -73,12 +73,19 @@ const mcProj = (lat, lon, z) => {
   return [((lon + 180) / 360) * s, ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * s];
 };
 
-// Small slippy map from OpenStreetMap tiles (no library): fits every point, +/- zoom,
-// lines from this repeater to its direct neighbours. Tiles load in the viewer's browser.
+// Small slippy map from OpenStreetMap tiles (no library). It starts fitted to every point;
+// drag to pan, wheel or double-click to zoom at the pointer, +/- to zoom, ⌂ to fit again.
+// Lines from this repeater to its direct neighbours. Tiles load in the viewer's browser.
 function McMap({ points, self, links }) {
   const ref = useRefMC(null);
   const [w, setW] = useStateMC(900);
-  const [dz, setDz] = useStateMC(0);
+  const [view, setView] = useStateMC(null);  // null = fit every point; else { z, ox, oy } once moved
+  const drag = useRefMC(null);
+  const wheelAcc = useRefMC(0);
+  const zoomRef = useRefMC(null);
+  const H = 440;
+  const all = self ? [...points, self] : points;
+  const has = all.length > 0;
   useEffectMC(() => {
     const el = ref.current;
     if (!el) return;
@@ -86,21 +93,44 @@ function McMap({ points, self, links }) {
     ro.observe(el);
     setW(el.clientWidth || 900);
     return () => ro.disconnect();
-  }, []);
-  const H = 440;
-  const all = self ? [...points, self] : points;
-  if (all.length === 0) return null;
-  let z = 16;
-  for (; z > 2; z--) {
+  }, [has]);
+  useEffectMC(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onWheel = (e) => {
+      e.preventDefault();
+      wheelAcc.current += e.deltaY;   // trackpads send many small steps: one zoom level per ~60
+      if (Math.abs(wheelAcc.current) < 60) return;
+      const r = el.getBoundingClientRect();
+      if (zoomRef.current) zoomRef.current(wheelAcc.current < 0 ? 1 : -1, e.clientX - r.left, e.clientY - r.top);
+      wheelAcc.current = 0;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [has]);
+  if (!has) return null;
+  let z, ox, oy;
+  if (view) ({ z, ox, oy } = view);
+  else {
+    for (z = 16; z > 2; z--) {
+      const xy = all.map((p) => mcProj(p.lat, p.lon, z));
+      const xs = xy.map((q) => q[0]), ys = xy.map((q) => q[1]);
+      if (Math.max(...xs) - Math.min(...xs) <= w - 120 && Math.max(...ys) - Math.min(...ys) <= H - 100) break;
+    }
     const xy = all.map((p) => mcProj(p.lat, p.lon, z));
-    const xs = xy.map((q) => q[0]), ys = xy.map((q) => q[1]);
-    if (Math.max(...xs) - Math.min(...xs) <= w - 120 && Math.max(...ys) - Math.min(...ys) <= H - 100) break;
+    const cx = (Math.max(...xy.map((q) => q[0])) + Math.min(...xy.map((q) => q[0]))) / 2;
+    const cy = (Math.max(...xy.map((q) => q[1])) + Math.min(...xy.map((q) => q[1]))) / 2;
+    ox = cx - w / 2;
+    oy = cy - H / 2;
   }
-  z = Math.max(2, Math.min(18, z + dz));
-  const xy = all.map((p) => mcProj(p.lat, p.lon, z));
-  const cx = (Math.max(...xy.map((q) => q[0])) + Math.min(...xy.map((q) => q[0]))) / 2;
-  const cy = (Math.max(...xy.map((q) => q[1])) + Math.min(...xy.map((q) => q[1]))) / 2;
-  const ox = cx - w / 2, oy = cy - H / 2;
+  // Zoom by d levels keeping the map point under (mx, my) in place.
+  const zoomAt = (d, mx, my) => {
+    const z2 = Math.max(2, Math.min(18, z + d));
+    if (z2 === z) return;
+    const k = Math.pow(2, z2 - z);
+    setView({ z: z2, ox: (ox + mx) * k - mx, oy: (oy + my) * k - my });
+  };
+  zoomRef.current = zoomAt;
   const n = Math.pow(2, z);
   const tiles = [];
   for (let tx = Math.floor(ox / 256); tx <= Math.floor((ox + w) / 256); tx++)
@@ -108,11 +138,29 @@ function McMap({ points, self, links }) {
       if (ty >= 0 && ty < n) tiles.push([tx, ty]);
   const at = (p) => { const q = mcProj(p.lat, p.lon, z); return [q[0] - ox, q[1] - oy]; };
   const sp = self ? at(self) : null;
+  const local = (e) => { const r = ref.current.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const onDown = (e) => {
+    if (e.button !== 0 || e.target.closest("button,a")) return;
+    drag.current = { x: e.clientX, y: e.clientY, z, ox, oy };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onMove = (e) => {
+    const d = drag.current;
+    if (!d) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!view && Math.abs(dx) + Math.abs(dy) < 3) return;   // a click, not a drag
+    setView({ z: d.z, ox: d.ox - dx, oy: d.oy - dy });
+  };
+  const onUp = () => { drag.current = null; };
+  const btn = { padding: "2px 10px" };
   return (
-    <div ref={ref} style={{ position: "relative", height: H, overflow: "hidden", borderRadius: "var(--r-sm)", background: "#0e1116" }}>
+    <div ref={ref} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+      onDoubleClick={(e) => { if (!e.target.closest("button,a")) { const [mx, my] = local(e); zoomAt(1, mx, my); } }}
+      style={{ position: "relative", height: H, overflow: "hidden", borderRadius: "var(--r-sm)", background: "#0e1116",
+               cursor: "grab", touchAction: "none", userSelect: "none" }}>
       {tiles.map(([tx, ty]) => (
-        <img key={`${tx}/${ty}`} alt="" draggable={false} src={`https://tile.openstreetmap.org/${z}/${((tx % n) + n) % n}/${ty}.png`}
-          style={{ position: "absolute", left: tx * 256 - ox, top: ty * 256 - oy, width: 256, height: 256, filter: "invert(0.92) hue-rotate(180deg) brightness(0.9) contrast(0.9)" }} />
+        <img key={`${z}/${tx}/${ty}`} alt="" draggable={false} src={`https://tile.openstreetmap.org/${z}/${((tx % n) + n) % n}/${ty}.png`}
+          style={{ position: "absolute", left: tx * 256 - ox, top: ty * 256 - oy, width: 256, height: 256, pointerEvents: "none", filter: "invert(0.92) hue-rotate(180deg) brightness(0.9) contrast(0.9)" }} />
       ))}
       <svg width={w} height={H} style={{ position: "absolute", left: 0, top: 0, pointerEvents: "none" }}>
         {sp && links.map((p, i) => { const q = at(p); return <line key={i} x1={sp[0]} y1={sp[1]} x2={q[0]} y2={q[1]} stroke="#f5b301" strokeWidth="2" strokeDasharray="6 4" opacity="0.8" />; })}
@@ -125,8 +173,9 @@ function McMap({ points, self, links }) {
         </div>); })}
       {sp && <div title="This repeater" style={{ position: "absolute", left: sp[0] - 10, top: sp[1] - 10, width: 20, height: 20, borderRadius: 10, background: "#f5b301", border: "3px solid #fff", boxShadow: "0 0 10px #f5b301" }} />}
       <div style={{ position: "absolute", right: 10, top: 10, display: "flex", flexDirection: "column", gap: 6 }}>
-        <button className="btn ghost" style={{ padding: "2px 10px" }} onClick={() => setDz(dz + 1)}>+</button>
-        <button className="btn ghost" style={{ padding: "2px 10px" }} onClick={() => setDz(dz - 1)}>−</button>
+        <button className="btn ghost" style={btn} title="Zoom in" onClick={() => zoomAt(1, w / 2, H / 2)}>+</button>
+        <button className="btn ghost" style={btn} title="Zoom out" onClick={() => zoomAt(-1, w / 2, H / 2)}>−</button>
+        {view && <button className="btn ghost" style={btn} title="Fit all nodes" onClick={() => setView(null)}>⌂</button>}
       </div>
       <div style={{ position: "absolute", right: 6, bottom: 4, fontSize: 10.5, color: "#ccc", textShadow: "0 0 3px #000" }}>
         © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" style={{ color: "#ccc" }}>OpenStreetMap</a> contributors</div>

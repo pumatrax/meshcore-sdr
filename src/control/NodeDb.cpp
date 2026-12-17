@@ -27,6 +27,7 @@ struct Node {
   bool has_loc = false;
   double lat = 0, lon = 0;
   long last_heard = 0;  // unix time
+  uint32_t last_advert_ts = 0;  // advert timestamp, as BaseChatMesh's last_advert_timestamp (not saved)
   int hops = -1;        // path length when last heard (0 = direct neighbour)
   float snr = 0, rssi = 0;
   unsigned count = 0;
@@ -150,7 +151,12 @@ void onReceived(const uint8_t* raw, int len, float snr, float rssi) {
   char hex[2 * PUB_KEY_SIZE + 1];
   mesh::Utils::toHex(hex, id.pub_key, PUB_KEY_SIZE);
   std::lock_guard<std::mutex> lk(g_mu);
+  auto found = g_nodes.find(hex);
+  // As BaseChatMesh::onAdvertRecv: an advert not newer than the last one from this node is a
+  // repeat (relayed copies carry the same timestamp), so only the first copy heard counts.
+  if (found != g_nodes.end() && ts <= found->second.last_advert_ts) return;
   Node& n = g_nodes[hex];
+  n.last_advert_ts = ts;
   bool changed = n.key.empty() || (ad.hasName() && n.name != clean(ad.getName())) || n.type != ad.getType();
   n.key = hex;
   if (ad.hasName()) n.name = clean(ad.getName());
@@ -162,7 +168,8 @@ void onReceived(const uint8_t* raw, int len, float snr, float rssi) {
     n.lon = ad.getLon();
   }
   n.last_heard = (long)time(nullptr);
-  n.hops = pkt.isRouteFlood() ? pkt.getPathHashCount() : -1;   // direct-routed adverts carry no hop count
+  // Flood: hops = path length. Direct with an empty path = zero-hop advert (Mesh::sendZeroHop), i.e. heard directly.
+  n.hops = (pkt.isRouteFlood() || pkt.getPathHashCount() == 0) ? pkt.getPathHashCount() : -1;
   n.snr = snr;
   n.rssi = rssi;
   n.count++;
