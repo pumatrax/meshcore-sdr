@@ -2,6 +2,9 @@
 // loop): its main.cpp provides setup()/loop(), unmodified.
 //   meshcore-sdr-repeater   examples/simple_repeater      CLI 5010, MQTT meshcore
 //   meshcore-sdr-room       examples/simple_room_server   CLI 5040, MQTT meshcore/room
+// The Observer app is the repeater program run with --observer (CLI 5030, MQTT meshcore/observer):
+// a MeshCore repeater node of its own with repeat off, reporting what it hears to MQTT analyzers,
+// as MeshCore observers are (a repeater with an uploader).
 #ifndef MESHCORE_SDR_APP_PORT
 #define MESHCORE_SDR_APP_PORT 5010
 #define MESHCORE_SDR_APP_TOPIC "meshcore"
@@ -45,6 +48,7 @@ static void usage(const char* argv0) {
           "  -S, --setup FILE       CLI commands to run once at start (e.g. password ...), then delete FILE;\n"
           "                         they run before the first advert (MeshCore sends it 16 s after start)\n"
 #ifdef MESHCORE_SDR_KISS
+          "  -O, --observer         observer node: repeat off, report packets to MQTT analyzers (observer.conf)\n"
           "  -k, --modem HOST:PORT  shared modem service (default 127.0.0.1:5020); -u/-g/-c/-s/-o do not apply\n"
 #endif
           ,
@@ -63,9 +67,10 @@ int main(int argc, char** argv) {
                           {"batt-mv", required_argument, nullptr, 'b'},
                           {"modem", required_argument, nullptr, 'k'},
                           {"setup", required_argument, nullptr, 'S'},
+                          {"observer", no_argument, nullptr, 'O'},
                           {"help", no_argument, nullptr, 'h'},            {nullptr, 0, nullptr, 0}};
   int c;
-  while ((c = getopt_long(argc, argv, "u:d:g:c:s:o:p:m:t:b:k:S:h", opts, nullptr)) != -1) {
+  while ((c = getopt_long(argc, argv, "u:d:g:c:s:o:p:m:t:b:k:S:Oh", opts, nullptr)) != -1) {
     switch (c) {
       case 'u': g_sdr_config.uri = optarg; break;
       case 'd': data_dir = optarg; break;
@@ -87,6 +92,7 @@ int main(int argc, char** argv) {
       }
       case 't': control::g_config.topic = optarg; break;
       case 'S': setup_file = optarg; break;
+      case 'O': control::g_config.observer = true; control::g_config.role = "observer"; break;
       case 'b': board.batt_milli_volts = (uint16_t)atoi(optarg); break;
 #ifdef MESHCORE_SDR_KISS
       case 'k': {

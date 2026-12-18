@@ -4,10 +4,12 @@
 //   Repeater     state/meshcore/{status,online,reply}            cmd/meshcore/cli
 //   Room server  state/meshcore/room/{status,online,reply}       cmd/meshcore/room/cli
 //   Companion    state/meshcore/companion/{status,online}        (managed from the MeshCore app)
-//   Observer     state/meshcore/observer/{status,online,reply}   cmd/meshcore/observer
+//   Observer     state/meshcore/observer/{status,online,reply}   cmd/meshcore/observer/cli
+//                (MeshCore's repeater with repeat off, reporting to MQTT analyzers)
 //   Modem        state/meshcore/modem/{status,online,reply}      cmd/meshcore/modem
 //
-// On/off (and at boot) is cmd/meshcore/enabled for the repeater and cmd/meshcore/<app>/enabled
+// Menu: MeshCore (overview: apps, shared radio, packet log), then Repeater, Companion, Room
+// Server and Observer. On/off (and at boot) is cmd/meshcore/enabled for the repeater and cmd/meshcore/<app>/enabled
 // for the others, handled by api_controller.sh (S62meshcore app NAME on|off).
 const { useState: useStateMC, useEffect: useEffectMC, useRef: useRefMC } = React;
 
@@ -190,25 +192,249 @@ function McMap({ points, self, links }) {
 
 // ---------------------------------------------------------------- shared pieces
 
+// Nodes known by key, for names in the packet logs: every advert the apps heard, and the
+// apps on this LibreSDR themselves.
+function mcKnownNodes(all) {
+  const out = [];
+  const seen = new Set();
+  const add = (key, name, own) => {
+    if (!key || seen.has(key.toUpperCase())) return;
+    seen.add(key.toUpperCase());
+    out.push({ key: key.toUpperCase(), name, own });
+  };
+  [["repeater", all], ["room", all.room], ["observer", all.observer], ["companion", all.companion]].forEach(([, a]) => {
+    const st = a && a.status;
+    if (!st) return;
+    add(st.pubkey, st.name || (st.observer && st.observer.name), true);
+    (st.nodes || []).forEach((x) => add(x.key, x.name, false));
+  });
+  return out;
+}
+// A public key prefix or path hash (hex) as a name: unique match, several, or the hex itself.
+function mcNameFor(nodes, hex) {
+  if (!hex) return null;
+  const h = hex.toUpperCase();
+  const m = nodes.filter((x) => x.key.startsWith(h) && x.name);
+  if (m.length === 0) return <span className="mono dim">{h}</span>;
+  const t = m.map((x) => x.name).join(" / ");
+  return <span title={`${h}: ${t}`} style={m[0].own ? { color: "#5bb1f5" } : null}>{m[0].name}{m.length > 1 ? <span className="dim"> +{m.length - 1}</span> : null}</span>;
+}
+const MC_PUBLIC_CHANNEL_HASH = "11";   // first byte of SHA-256 of MeshCore's Public channel key
+function mcWho(e, nodes) {
+  if (!e.ok) return "—";
+  const from = e.name ? <span>{e.name}</span> : mcNameFor(nodes, e.from);
+  const to = !e.to ? null : e.to[0] === "#"
+    ? <span>{e.to.slice(1).toUpperCase() === MC_PUBLIC_CHANNEL_HASH ? "Public" : <span className="mono">channel {e.to.slice(1).toUpperCase()}</span>}</span>
+    : mcNameFor(nodes, e.to);
+  return (
+    <span>
+      {from || (to ? <span className="dim">?</span> : <span className="dim">—</span>)}
+      {to && <span className="dim"> → </span>}{to}
+      {e.via && <span className="dim"> · via </span>}{e.via && mcNameFor(nodes, e.via)}
+    </span>
+  );
+}
+
 // Last packets the modem decoded (modem status rx_log), newest first.
-function McRxTable({ log }) {
+function McRxTable({ log, nodes = [] }) {
   if (!log || log.length === 0) return <p className="dim" style={{ padding: 18 }}>Nothing received yet.</p>;
   return (
     <div style={{ maxHeight: 360, overflowY: "auto" }}>
       <table className="ver-table compact">
-        <thead><tr><th>Time</th><th>Result</th><th>Type</th><th>Bytes</th><th>RSSI</th><th>SNR</th><th>Gain</th></tr></thead>
+        <thead><tr><th>Time</th><th>Result</th><th>Type</th><th title="Sender → recipient (names from the adverts heard); via = the repeater it was heard from">From → To</th><th>Bytes</th><th>RSSI</th><th>SNR</th><th>Gain</th></tr></thead>
         <tbody>{[...log].reverse().map((e, i) => (
           <tr key={i}>
             <td className="mono">{new Date(e.t * 1000).toLocaleTimeString()}</td>
             <td>{e.ok ? <span style={{ color: "#4cd08a" }}>OK</span> : <span style={{ color: "#ff6b6b" }}>CRC fail</span>}
               {e.overload && <span title="Signal at the top of the ADC range: the receiver is overloaded. Lower the RX gain or use Auto." style={{ color: "#f5b301" }}> · overload</span>}</td>
             <td>{e.ok ? `${MC_PTYPE[e.type] || e.type} · ${MC_ROUTE[e.route] || ""}` : "—"}</td>
+            <td>{mcWho(e, nodes)}</td>
             <td className="mono">{e.len}</td>
             <td className="mono">{e.rssi} dBm</td><td className="mono">{e.snr.toFixed(1)}</td><td className="mono">{e.gain}</td>
           </tr>
         ))}</tbody>
       </table>
     </div>
+  );
+}
+
+// QR code (ISO/IEC 18004), byte mode, error correction level M, versions 1-20. After Project
+// Nayuki's QR Code generator (MIT). Returns rows of booleans (true = dark).
+const MC_QR_ECC = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26];
+const MC_QR_BLK = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16];
+function mcQr(text) {
+  const data = Array.from(new TextEncoder().encode(text));
+  const rawMods = (v) => {
+    let r = (16 * v + 128) * v + 64;
+    if (v >= 2) { const n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; }
+    return r;
+  };
+  const dataCw = (v) => Math.floor(rawMods(v) / 8) - MC_QR_ECC[v] * MC_QR_BLK[v];
+  let ver = 1;
+  while (ver <= 20 && 4 + (ver < 10 ? 8 : 16) + 8 * data.length > dataCw(ver) * 8) ver++;
+  if (ver > 20) return null;
+  // ---- data codewords
+  const bits = [];
+  const put = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+  put(4, 4); put(data.length, ver < 10 ? 8 : 16); data.forEach((b) => put(b, 8));
+  const cap = dataCw(ver) * 8;
+  put(0, Math.min(4, cap - bits.length));
+  put(0, (8 - (bits.length % 8)) % 8);
+  for (let p = 0xec; bits.length < cap; p ^= 0xec ^ 0x11) put(p, 8);
+  const cw = [];
+  for (let i = 0; i < bits.length; i += 8) cw.push(bits.slice(i, i + 8).reduce((a, b) => (a << 1) | b, 0));
+  // ---- Reed-Solomon error correction, blocks interleaved
+  const mul = (x, y) => { let z = 0; for (let i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11d); z ^= ((y >>> i) & 1) * x; } return z; };
+  const eccLen = MC_QR_ECC[ver], nBlk = MC_QR_BLK[ver], raw = Math.floor(rawMods(ver) / 8);
+  const div = new Array(eccLen).fill(0); div[eccLen - 1] = 1;
+  for (let i = 0, root = 1; i < eccLen; i++, root = mul(root, 2))
+    for (let j = 0; j < eccLen; j++) { div[j] = mul(div[j], root); if (j + 1 < eccLen) div[j] ^= div[j + 1]; }
+  const nShort = nBlk - (raw % nBlk), shortLen = Math.floor(raw / nBlk);
+  const blocks = [];
+  for (let i = 0, k = 0; i < nBlk; i++) {
+    const dat = cw.slice(k, k + shortLen - eccLen + (i < nShort ? 0 : 1));
+    k += dat.length;
+    const rem = new Array(eccLen).fill(0);
+    dat.forEach((b) => { const f = b ^ rem.shift(); rem.push(0); div.forEach((c, j) => { rem[j] ^= mul(c, f); }); });
+    if (i < nShort) dat.push(0);
+    blocks.push(dat.concat(rem));
+  }
+  const all = [];
+  for (let i = 0; i < blocks[0].length; i++)
+    blocks.forEach((b, j) => { if (i !== shortLen - eccLen || j >= nShort) all.push(b[i]); });
+  // ---- function patterns
+  const N = ver * 4 + 17;
+  const m = [], fn = [];
+  for (let y = 0; y < N; y++) { m.push(new Array(N).fill(false)); fn.push(new Array(N).fill(false)); }
+  const set = (x, y, d) => { m[y][x] = d; fn[y][x] = true; };
+  for (let i = 0; i < N; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  [[3, 3], [N - 4, 3], [3, N - 4]].forEach(([cx, cy]) => {
+    for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+      const x = cx + dx, y = cy + dy, dist = Math.max(Math.abs(dx), Math.abs(dy));
+      if (x >= 0 && x < N && y >= 0 && y < N) set(x, y, dist !== 2 && dist !== 4);
+    }
+  });
+  if (ver > 1) {
+    const n = Math.floor(ver / 7) + 2, step = Math.ceil((ver * 4 + 4) / (n * 2 - 2)) * 2;
+    const pos = [6];
+    for (let p = N - 7; pos.length < n; p -= step) pos.splice(1, 0, p);
+    pos.forEach((ay, i) => pos.forEach((ax, j) => {
+      if ((i === 0 && j === 0) || (i === 0 && j === n - 1) || (i === n - 1 && j === 0)) return;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(ax + dx, ay + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    }));
+  }
+  const format = (mask) => {
+    const d = mask;   // level M = 00
+    let r = d;
+    for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537);
+    const b = ((d << 10) | r) ^ 0x5412, bit = (i) => ((b >>> i) & 1) === 1;
+    for (let i = 0; i <= 5; i++) set(8, i, bit(i));
+    set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+    for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+    for (let i = 0; i < 8; i++) set(N - 1 - i, 8, bit(i));
+    for (let i = 8; i < 15; i++) set(8, N - 15 + i, bit(i));
+    set(8, N - 8, true);
+  };
+  format(0);
+  if (ver >= 7) {
+    let r = ver;
+    for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1f25);
+    const b = (ver << 12) | r;
+    for (let i = 0; i < 18; i++) {
+      const d = ((b >>> i) & 1) === 1, a = N - 11 + (i % 3), c = Math.floor(i / 3);
+      set(a, c, d); set(c, a, d);
+    }
+  }
+  // ---- data, in the two-column zigzag
+  for (let right = N - 1, i = 0; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let vert = 0; vert < N; vert++) for (let j = 0; j < 2; j++) {
+      const x = right - j, y = ((right + 1) & 2) === 0 ? N - 1 - vert : vert;
+      if (!fn[y][x] && i < all.length * 8) { m[y][x] = ((all[i >>> 3] >>> (7 - (i & 7))) & 1) === 1; i++; }
+    }
+  }
+  // ---- mask: the one with the lowest penalty (runs, 2x2 blocks, finder-like patterns, balance)
+  const masks = [(x, y) => (x + y) % 2, (x, y) => y % 2, (x) => x % 3, (x, y) => (x + y) % 3,
+    (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2, (x, y) => ((x * y) % 2) + ((x * y) % 3),
+    (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2, (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2];
+  const applyMask = (k) => { for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (!fn[y][x] && masks[k](x, y) === 0) m[y][x] = !m[y][x]; };
+  const penalty = () => {
+    let p = 0, dark = 0;
+    const line = (get) => {
+      for (let a = 0; a < N; a++) {
+        let run = 1, s = "";
+        for (let b = 0; b < N; b++) {
+          const v = get(a, b);
+          s += v ? "1" : "0";
+          if (b > 0) { if (v === get(a, b - 1)) { run++; if (run === 5) p += 3; else if (run > 5) p++; } else run = 1; }
+        }
+        p += 40 * ((s.match(/(?=10111010000|00001011101)/g) || []).length);
+      }
+    };
+    line((a, b) => m[a][b]); line((a, b) => m[b][a]);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      if (m[y][x]) dark++;
+      if (x < N - 1 && y < N - 1 && m[y][x] === m[y][x + 1] && m[y][x] === m[y + 1][x] && m[y][x] === m[y + 1][x + 1]) p += 3;
+    }
+    return p + 10 * Math.floor(Math.abs(dark * 20 - N * N * 10) / (N * N));
+  };
+  let best = 0, bestP = Infinity;
+  for (let k = 0; k < 8; k++) {
+    applyMask(k); format(k);
+    const p = penalty();
+    if (p < bestP) { bestP = p; best = k; }
+    applyMask(k);
+  }
+  applyMask(best); format(best);
+  return m;
+}
+
+function McQr({ text, size = 176 }) {
+  const m = mcQr(text);
+  if (!m) return null;
+  const n = m.length, q = 4;   // quiet zone
+  let d = "";
+  m.forEach((row, y) => row.forEach((v, x) => { if (v) d += `M${x + q} ${y + q}h1v1h-1z`; }));
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${n + 2 * q} ${n + 2 * q}`} shapeRendering="crispEdges" style={{ background: "#fff", borderRadius: 6, flex: "none" }}>
+      <path d={d} fill="#000" />
+    </svg>
+  );
+}
+
+// MeshCore's contact QR code (docs/qr_codes.md): scan it in the MeshCore app (Add contact →
+// Scan QR code) to add this node. Types: 1 companion, 2 repeater, 3 room server, 4 sensor.
+function McIdentityCard({ name, pubkey, type, className = "span-12", note }) {
+  const [copied, setCopied] = useStateMC(false);
+  if (!pubkey) return null;
+  const url = `meshcore://contact/add?name=${encodeURIComponent(name || "")}&public_key=${pubkey}&type=${type}`;
+  const copy = () => {
+    const done = () => { setCopied(true); setTimeout(() => setCopied(false), 1500); };
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(pubkey).then(done, () => {});
+    else {   // plain http on the LAN: no clipboard API
+      const t = document.createElement("textarea");
+      t.value = pubkey; document.body.appendChild(t); t.select();
+      try { document.execCommand("copy"); done(); } catch (e) { /* select by hand */ }
+      document.body.removeChild(t);
+    }
+  };
+  return (
+    <Card title="Contact" sub="Scan in the MeshCore app (Add contact → Scan QR code), or copy the public key" className={className}>
+      <div style={{ display: "flex", gap: 20, alignItems: "center", flexWrap: "wrap" }}>
+        <McQr text={url} />
+        <div style={{ flex: 1, minWidth: 260 }}>
+          <div className="dim" style={{ fontSize: 12 }}>Name</div>
+          <div style={{ fontWeight: 600, marginBottom: 10 }}>{name || "—"}</div>
+          <div className="dim" style={{ fontSize: 12 }}>Public key</div>
+          <div className="mono" style={{ wordBreak: "break-all", fontSize: 13, lineHeight: 1.5, userSelect: "all" }}>{pubkey}</div>
+          <div style={{ display: "flex", gap: 10, marginTop: 12, alignItems: "center" }}>
+            <button className="btn ghost" onClick={copy}><Icon name="check" size={16} />{copied ? "Copied" : "Copy key"}</button>
+            <a className="btn ghost" href={url}>Open in MeshCore app</a>
+          </div>
+          {note && <p className="dim" style={{ marginBottom: 0 }}>{note}</p>}
+        </div>
+      </div>
+    </Card>
   );
 }
 
@@ -323,40 +549,57 @@ function McConsole({ log, onSend, online, sub, className }) {
 
 // ---------------------------------------------------------------- repeater and room server
 
-// The two MeshCore apps that are full nodes with MeshCore's CLI and the same status document
-// (control/ControlChannel.cpp).
+// The MeshCore apps that are full nodes with MeshCore's CLI and the same status document
+// (control/ControlChannel.cpp). The observer is MeshCore's repeater with repeat off that also
+// reports what it hears to MQTT analyzers, as MeshCore observers are. type: advert type (QR).
 const MC_NODE_APPS = {
-  repeater: { topic: "meshcore", enabledTopic: "meshcore/enabled", title: "MeshCore repeater", what: "MeshCore simple_repeater" },
-  room: { topic: "meshcore/room", enabledTopic: "meshcore/room/enabled", title: "MeshCore room server", what: "MeshCore simple_room_server" },
+  repeater: { topic: "meshcore", enabledTopic: "meshcore/enabled", title: "MeshCore repeater", what: "MeshCore simple_repeater", noun: "repeater", type: 2 },
+  room: { topic: "meshcore/room", enabledTopic: "meshcore/room/enabled", title: "MeshCore room server", what: "MeshCore simple_room_server", noun: "room server", type: 3, setupName: "LibreSDR Room" },
+  observer: { topic: "meshcore/observer", enabledTopic: "meshcore/observer/enabled", title: "MeshCore observer", what: "MeshCore simple_repeater with repeat off, reporting what it hears to MQTT analyzer sites,", noun: "observer", type: 2, setupName: "LibreSDR Observer" },
 };
 
-// The room server needs its own admin password before it first starts (MeshCore's default is
-// "password"): these are applied before its first advert.
-function McRoomSetup({ d }) {
-  const [name, setName] = useStateMC("LibreSDR Room");
+// The room server and the observer need their own admin password before they first start
+// (MeshCore's default is "password"): these are applied before the node's first advert.
+function McNodeSetup({ d, app }) {
+  const A = MC_NODE_APPS[app];
+  const isRoom = app === "room";
+  const [name, setName] = useStateMC(A.setupName);
+  const [nameEdited, setNameEdited] = useStateMC(false);
+  // An observer from before v0.2 keeps the name it reported under (observer.conf).
+  const prevName = (((d.meshcore || {})[app]) || {}).default_name;
+  useEffectMC(() => { if (prevName && !nameEdited) setName(prevName); }, [prevName, nameEdited]);
   const [admin, setAdmin] = useStateMC("");
   const [admin2, setAdmin2] = useStateMC("");
   const [guest, setGuest] = useStateMC("");
-  const ok = admin.length >= 4 && admin === admin2 && name.trim().length > 0;
+  const [lat, setLat] = useStateMC("");
+  const [lon, setLon] = useStateMC("");
+  const num = (v) => v.trim() === "" || isFinite(parseFloat(v));
+  const ok = admin.length >= 4 && admin === admin2 && name.trim().length > 0 && num(lat) && num(lon);
   const go = () => {
-    d.publish("meshcore/room/setup_name", mcOneLine(name));
-    if (guest) d.publish("meshcore/room/setup_guest", mcOneLine(guest));
-    d.publish("meshcore/room/setup_password", mcOneLine(admin));
-    d.publish("meshcore/room/enabled", "on");
+    const p = (k, v) => d.publish(`${A.topic}/setup_${k}`, mcOneLine(v));
+    p("name", name);
+    if (isRoom && guest) p("guest", guest);
+    if (lat.trim()) p("lat", String(parseFloat(lat)));
+    if (lon.trim()) p("lon", String(parseFloat(lon)));
+    p("password", admin);
+    d.publish(A.enabledTopic, "on");
     setAdmin(""); setAdmin2(""); setGuest("");
   };
   return (
-    <Card title="Set up the room server" sub="Its own node: own identity, name and passwords" className="span-12">
+    <Card title={`Set up the ${A.noun}`} sub="Its own node: own identity, name, location and passwords" className="span-12">
       <p className="dim" style={{ marginTop: 0 }}>Choose an admin password before it starts, so it never announces itself with MeshCore's default.
-        {" "}People log in to the room from the MeshCore app with the guest password (or the admin password to manage it).</p>
+        {isRoom ? " People log in to the room from the MeshCore app with the guest password (or the admin password to manage it)."
+          : " The observer is a MeshCore repeater node with repeat off: it never forwards packets, adverts like a repeater (with its location, so the analyzer maps can place it) and can be managed from the MeshCore app with this password."}</p>
       <div className="form-grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
-        <Field label="Name"><TextInput value={name} onChange={setName} mono={false} maxLength={31} /></Field>
+        <Field label="Name"><TextInput value={name} onChange={(v) => { setName(v); setNameEdited(true); }} mono={false} maxLength={31} /></Field>
         <Field label="Admin password" hint="4–15 characters">
           <TextInput type="password" value={admin} onChange={setAdmin} autoComplete="new-password" maxLength={15} /></Field>
         <Field label="Admin password again" hint={admin2 && admin !== admin2 ? "Does not match" : ""}>
           <TextInput type="password" value={admin2} onChange={setAdmin2} autoComplete="new-password" maxLength={15} invalid={!!admin2 && admin !== admin2} /></Field>
-        <Field label="Guest password" hint="Optional">
-          <TextInput type="password" value={guest} onChange={setGuest} autoComplete="new-password" maxLength={15} /></Field>
+        {isRoom ? <Field label="Guest password" hint="Optional">
+          <TextInput type="password" value={guest} onChange={setGuest} autoComplete="new-password" maxLength={15} /></Field> : <div />}
+        <Field label="Latitude" hint="Optional, e.g. 45.4215"><TextInput value={lat} onChange={setLat} invalid={!num(lat)} /></Field>
+        <Field label="Longitude" hint="Optional, e.g. -75.6972"><TextInput value={lon} onChange={setLon} invalid={!num(lon)} /></Field>
       </div>
       <button className="btn primary" style={{ marginTop: 14 }} disabled={!ok} onClick={go}>Save and switch on</button>
     </Card>
@@ -371,7 +614,8 @@ function MeshCoreNodePage({ d, app }) {
   const st = mc.status || null;
   const online = mc.online === "1";
   const enabled = mc.enabled === "on";
-  const needsSetup = app === "room" && mc.configured !== "yes" && !online;
+  const needsSetup = app !== "repeater" && mc.configured !== "yes" && !online;
+  const isObs = app === "observer";
 
   const send = (cmd) => {
     const c = mcOneLine(cmd);
@@ -425,11 +669,11 @@ function MeshCoreNodePage({ d, app }) {
       <style>{`.mc-fill{align-self:stretch;display:flex;flex-direction:column}.mc-fill>div:last-child{flex:1;display:flex;flex-direction:column}`}</style>
       <div className="grid-12">
         <Card title={A.title} sub={`${A.what} on the AD9361 (software LoRa), through the shared modem service`}
-          className="span-12" right={<McAppHeader enabled={enabled} online={online}
+          className="span-12" right={<McAppHeader enabled={enabled && !needsSetup} online={online}
             disabledReason={needsSetup ? "Set up below first" : null}
             onToggle={(v) => d.publish(A.enabledTopic, v ? "on" : "off")} />}>
           {!st || !online ? (
-            <p className="dim">{needsSetup ? "Give the room server a name and an admin password below; it starts as soon as you save."
+            <p className="dim">{needsSetup ? `Give the ${A.noun} a name and an admin password below; it starts as soon as you save.`
               : enabled ? "Starting… it publishes its status every 5 seconds."
               : "Off. Turn it on with the switch; it also starts at boot while on."}
               {" "}MeshCore apps share the AD9361 through the modem service: retuning the RX/TX from other Tezuka pages interrupts them.</p>
@@ -442,6 +686,7 @@ function MeshCoreNodePage({ d, app }) {
               <div className="kv"><span>Uptime</span><b className="mono">{fmtUptime(st.uptime_secs)}</b></div>
               <div className="kv"><span>Clock</span><b className="mono">{new Date(st.clock * 1000).toISOString().replace("T", " ").slice(0, 19)} UTC</b></div>
               {isRep ? <div className="kv"><span>Forwarding</span><b>{st.repeat ? "On (repeating)" : "Off"}</b></div>
+                : isObs ? <div className="kv"><span>Internet reporting</span><b>{st.observer && st.observer.enabled ? "On" : "Off"}</b></div>
                 : <div className="kv"><span>Guest password</span><b>{live.guest_password_set ? "Set" : "None"}</b></div>}
               {isRep ? <div className="kv"><span>Neighbours</span><b className="mono">{neighbors.length}</b></div>
                 : <div className="kv"><span>Heard nodes</span><b className="mono">{heard.length}</b></div>}
@@ -453,13 +698,18 @@ function MeshCoreNodePage({ d, app }) {
             {isRep && <button className="btn ghost" onClick={() => send("discover.neighbors")}><Icon name="rf" size={16} />Discover neighbours</button>}
             <button className="btn ghost" onClick={() => send(`time ${Math.floor(Date.now() / 1000)}`)}><Icon name="clock" size={16} />Set clock from browser</button>
             <button className="btn ghost" onClick={() => send("clear stats")}><Icon name="refresh" size={16} />Clear statistics</button>
-            <button className="btn ghost" onClick={() => send("reboot")}><Icon name="refresh" size={16} />Restart {isRep ? "repeater" : "room server"}</button>
+            <button className="btn ghost" onClick={() => send("reboot")}><Icon name="refresh" size={16} />Restart {A.noun}</button>
           </div>}
         </Card>
 
-        {needsSetup && <McRoomSetup d={d} />}
+        {needsSetup && <McNodeSetup d={d} app={app} />}
 
-        {st && online && <Card title="Traffic" sub={`This ${isRep ? "repeater" : "room server"}'s packets since it started; radio figures from the modem`} className={isRep ? "span-7 mc-fill" : "span-12"}>
+        {st && online && <McIdentityCard name={st.name} pubkey={pk} type={A.type} className={isObs ? "span-6" : "span-12"}
+          note={isObs ? "MeshCore has no observer node type: the observer adverts as a repeater (with repeat off)." : null} />}
+
+        {isObs && st && online && st.observer && <McObserverReporting obs={st.observer} send={send} className="span-12" />}
+
+        {st && online && <Card title="Traffic" sub={`This ${A.noun}'s packets since it started; radio figures from the modem`} className={isRep ? "span-7 mc-fill" : "span-12"}>
           <div className="kv-grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
             <div className="kv"><span>Received</span><b className="mono">{pkts.recv ?? "—"}</b></div>
             <div className="kv"><span>Sent</span><b className="mono">{pkts.sent ?? "—"}</b></div>
@@ -556,7 +806,7 @@ function MeshCoreNodePage({ d, app }) {
         </Card>}
 
         {st && online && <Card title="Recent receptions" sub="Last 40 packets the modem decoded (for every app), including ones that failed their CRC" className={heard.length > 0 ? "span-6" : "span-12"} pad={false}>
-          <McRxTable log={(modem && modem.rx_log) || st.rx_log} />
+          <McRxTable log={(modem && modem.rx_log) || st.rx_log} nodes={mcKnownNodes(all)} />
         </Card>}
 
         {isRep && st && online && <McRadioCard d={d} />}
@@ -578,7 +828,7 @@ function MeshCoreNodePage({ d, app }) {
             <Field label="Admin password" hint="Change the default before deploying">
               <TextInput type="password" value={adminPw} onChange={setAdminPw} autoComplete="new-password" maxLength={15} />
             </Field>
-            <Field label="Guest password" hint={isRep ? "Read-only access; empty = none" : "What people use to join the room; empty = none"}>
+            <Field label="Guest password" hint={app === "room" ? "What people use to join the room; empty = none" : "Read-only access; empty = none"}>
               <TextInput type="password" value={guestPw} onChange={setGuestPw} autoComplete="new-password" maxLength={15} />
             </Field>
           </div>
@@ -590,10 +840,10 @@ function MeshCoreNodePage({ d, app }) {
 
         {!isRep && st && online && <Card title="Radio" sub="Shared by every MeshCore app" className="span-6">
           <p className="dim" style={{ marginTop: 0 }}>Frequency, bandwidth, SF, CR, TX power and RX gain belong to the modem service, which
-            {" "}every MeshCore app on this LibreSDR shares. Change them on the MeshCore Repeater or Radio (modem) page.</p>
+            {" "}every MeshCore app on this LibreSDR shares. Change them on the MeshCore overview page.</p>
         </Card>}
 
-        {st && online && <Card title="All settings" sub={`Every other ${isRep ? "repeater" : "room server"} setting, as in the MeshCore app's admin screen`} className="span-12"
+        {st && online && <Card title="All settings" sub={`Every other ${A.noun} setting, as in the MeshCore app's admin screen`} className="span-12"
           right={<button className="btn primary" disabled={changedSettings.length === 0} onClick={applySettings}>
             Apply{changedSettings.length ? ` (${changedSettings.length})` : ""}</button>}>
           <div className="form-grid" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
@@ -617,9 +867,9 @@ function MeshCoreNodePage({ d, app }) {
         </Card>}
 
         {isRep && st && online && <Card title="Internet reporting" sub="Now an app of its own" className="span-6">
-          <p className="dim" style={{ marginTop: 0 }}>Reporting packets to MQTT analyzer sites is the <b>MeshCore Observer</b> app (in the menu under
-            {" "}MeshCore Repeater). It is a node of its own with its own key and name, and starts from this repeater's earlier
-            {" "}reporting settings. On the analyzer sites it shows up as a new observer.</p>
+          <p className="dim" style={{ marginTop: 0 }}>Reporting packets to MQTT analyzer sites is the <b>MeshCore Observer</b> app (in the MeshCore
+            {" "}menu): MeshCore's repeater with repeat off, a node of its own with its own key, name and location. It starts
+            {" "}from this repeater's earlier reporting settings. On the analyzer sites it shows up as a new observer.</p>
         </Card>}
 
         <McConsole log={mc.replyLog || []} onSend={send} online={online} className={st && online ? "span-6" : "span-12"}
@@ -662,6 +912,8 @@ function MeshCoreCompanionPage({ d }) {
             </div>
           )}
         </Card>
+        {st && online && <McIdentityCard name={st.name} pubkey={pk} type={1}
+          note="This QR shares the companion as a contact (so others can message it). To use the companion itself, connect the app to it as below." />}
         <Card title="Connect the MeshCore app" sub="Over your network (TCP), the way MeshCore's WiFi companions work" className="span-7">
           <ol style={{ margin: 0, paddingLeft: 18, lineHeight: 1.9 }}>
             <li>Open the MeshCore app on your phone or computer, on the same network as this LibreSDR.</li>
@@ -674,7 +926,7 @@ function MeshCoreCompanionPage({ d }) {
         <Card title="Good to know" className="span-5">
           <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
             <li>Like MeshCore's WiFi companions, the port has no login: anyone on your network can connect. Keep it on a trusted network.</li>
-            <li>Radio settings (frequency, SF, TX power) are shared by every MeshCore app and set on the Repeater or Radio (modem) page; the app's radio settings do not change the LibreSDR's.</li>
+            <li>Radio settings (frequency, SF, TX power) are shared by every MeshCore app and set on the MeshCore overview page; the app's radio settings do not change the LibreSDR's.</li>
             <li>The companion has its own identity, separate from the repeater's.</li>
           </ul>
         </Card>
@@ -685,47 +937,19 @@ function MeshCoreCompanionPage({ d }) {
 
 // ---------------------------------------------------------------- observer
 
-function MeshCoreObserverPage({ d }) {
-  const mc = ((d.meshcore || {}).observer || {});
-  const st = mc.status || null;
-  const online = mc.online === "1";
-  const enabled = mc.enabled === "on";
-  const obs = (st && st.observer) || null;
-  const send = (c) => { const x = mcOneLine(c); if (x) d.publish("meshcore/observer", x); };
+// The observer's MQTT analyzer settings (control/Observer.cpp, "observer set KEY VALUE").
+function McObserverReporting({ obs, send, className }) {
   const obsSet = (k, v) => send(`observer set ${k} ${v}`);
   const [obsDraft, setObsDraft] = useStateMC({});
   const obsVal = (k, cur) => (k in obsDraft ? obsDraft[k] : cur ?? "");
   const obsApplyText = (k) => { if (k in obsDraft) { obsSet(k, obsDraft[k]); const n = { ...obsDraft }; delete n[k]; setObsDraft(n); } };
-  const pk = st ? st.pubkey : "";
   return (
-    <div className="page">
-      <div className="grid-12">
-        <Card title="MeshCore observer" sub="Reports every packet the LibreSDR hears to MQTT analyzer sites. Never transmits." className="span-12"
-          right={<McAppHeader enabled={enabled} online={online} onToggle={(v) => d.publish("meshcore/observer/enabled", v ? "on" : "off")} />}>
-          {!st || !online ? (
-            <p className="dim">{enabled ? "Starting…" : "Off. Turn it on with the switch; it also starts at boot while on."}
-              {" "}The observer is a node of its own, with its own key and name: on the analyzer sites it appears as a separate observer.
-              {" "}On first start it takes the repeater's earlier reporting settings.</p>
-          ) : (
-            <div className="kv-grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
-              <div className="kv"><span>Name</span><b>{obs ? obs.name : "—"}</b></div>
-              <div className="kv"><span>Public key</span><b className="mono" title={pk}>{pk.slice(0, 8)}…{pk.slice(-4)}</b></div>
-              <div className="kv"><span>Radio</span><b className="mono">{st.modem.radio}</b></div>
-              <div className="kv"><span>Modem</span><b>{st.modem.connected ? "Connected" : "Not connected"}</b></div>
-              <div className="kv"><span>Packets heard</span><b className="mono">{st.heard}</b></div>
-              <div className="kv"><span>Noise floor</span><b className="mono">{st.modem.noise_floor_dbm.toFixed(0)} dBm</b></div>
-              <div className="kv"><span>Uptime</span><b className="mono">{fmtUptime(st.uptime)}</b></div>
-              <div className="kv"><span>Reporting</span><b>{obs && obs.enabled ? "On" : "Off"}</b></div>
-            </div>
-          )}
-        </Card>
-
-        {st && online && obs && <Card title="Internet reporting" className="span-12"
+    <Card title="Internet reporting" className={className}
           sub="Every packet this LibreSDR hears, plus the observer's status, to MQTT analyzer sites (meshcore/IATA/public key/...)."
           right={<Toggle on={obs.enabled} onChange={(v) => obsSet("enabled", v ? "on" : "off")} labels={["Off", "Reporting"]} />}>
           {obs.problem && <div style={{ marginBottom: 12 }}><Pill tone="warn" dot>{obs.problem}</Pill></div>}
           <div className="form-grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
-            <Field label="Observer name" hint="Shown on the analyzer sites">
+            <Field label="Name on analyzer sites" hint="Empty = the node name">
               <TextInput value={obsVal("name", obs.name)} onChange={(v) => setObsDraft({ ...obsDraft, name: v })} mono={false} maxLength={31} />
             </Field>
             <Field label="Region code (IATA)" hint="Nearest airport, e.g. JFK. Required.">
@@ -790,47 +1014,65 @@ function MeshCoreObserverPage({ d }) {
               </div>
             );
           })}
-        </Card>}
-
-        {st && online && <Card title="Recently heard" sub="Last 50 packets the observer reported, newest first" className="span-7" pad={false}>
-          {(st.recent || []).length === 0 ? <p className="dim" style={{ padding: 18 }}>Nothing heard yet.</p> : (
-            <div style={{ maxHeight: 360, overflowY: "auto" }}>
-              <table className="ver-table compact">
-                <thead><tr><th>Time</th><th>Type</th><th>Route</th><th>Bytes</th><th>RSSI</th><th>SNR</th><th>Hash</th></tr></thead>
-                <tbody>{st.recent.map((e, i) => (
-                  <tr key={i}><td className="mono">{new Date(e.t * 1000).toLocaleTimeString()}</td>
-                    <td>{MC_PTYPE[e.type] || e.type}</td><td>{e.route === "D" ? "Direct" : "Flood"}</td><td className="mono">{e.len}</td>
-                    <td className="mono">{e.rssi} dBm</td><td className="mono">{e.snr.toFixed(1)}</td><td className="mono dim">{e.hash}</td></tr>
-                ))}</tbody>
-              </table>
-            </div>
-          )}
-        </Card>}
-
-        <McConsole log={mc.replyLog || []} onSend={send} online={online} className={st && online ? "span-5" : "span-12"}
-          sub="Observer commands (try: status, observer, observer reconnect)" />
-      </div>
-    </div>
+        </Card>
   );
 }
 
-// ---------------------------------------------------------------- modem
+function MeshCoreObserverPage({ d }) { return <MeshCoreNodePage d={d} app="observer" />; }
 
-function MeshCoreModemPage({ d }) {
+// ---------------------------------------------------------------- overview
+
+// The apps, for the overview: page route, menu name, icon, and where their state lives.
+const MC_APPS = [
+  { k: "repeater", route: "mcrepeater", label: "Repeater", icon: "repeat", what: "Relays the mesh", topic: "meshcore/enabled" },
+  { k: "companion", route: "mccompanion", label: "Companion", icon: "user", what: "Your chat node, for the MeshCore app (TCP 5000)", topic: "meshcore/companion/enabled" },
+  { k: "room", route: "mcroom", label: "Room Server", icon: "door", what: "A bulletin board people log in to", topic: "meshcore/room/enabled", setup: true },
+  { k: "observer", route: "mcobserver", label: "Observer", icon: "analysis", what: "Reports what it hears to MQTT analyzer sites", topic: "meshcore/observer/enabled", setup: true },
+];
+
+// MeshCore on this LibreSDR: every app with its switch, the modem service that owns the
+// AD9361 (radio settings shared by all apps) and everything it received.
+function MeshCoreOverviewPage({ d, navigate }) {
   const all = d.meshcore || {};
   const mc = all.modem || {};
   const st = mc.status || null;
   const online = mc.online === "1";
   const sendModem = (c) => { const x = mcOneLine(c); if (x) d.publish("meshcore/modem", x); };
-  const apps = [["repeater", "Repeater", all.enabled], ["companion", "Companion", (all.companion || {}).enabled],
-    ["room", "Room server", (all.room || {}).enabled], ["observer", "Observer", (all.observer || {}).enabled]];
   const sdr = (st && st.sdr) || {};
   const [cal, setCal] = useStateMC(null);
+  const go = (r) => navigate && navigate(r);
   return (
     <div className="page">
       <div className="grid-12">
-        <Card title="MeshCore radio (modem service)" className="span-12"
-          sub="Owns the AD9361 and runs the LoRa modem in software; the MeshCore apps share it (MeshCore's KISS modem protocol on 127.0.0.1:5020)"
+        <Card title="MeshCore apps" className="span-12" pad={false}
+          sub="Each app is a MeshCore node of its own (own identity and name). Switch on any of them: they share the radio through the modem service.">
+          <table className="ver-table compact">
+            <thead><tr><th>App</th><th>Node</th><th>Status</th><th>Packets rx / tx</th><th style={{ textAlign: "right" }}>On (and at boot)</th></tr></thead>
+            <tbody>{MC_APPS.map((A) => {
+              const s = (A.k === "repeater" ? all : all[A.k]) || {};
+              const ast = s.status || null;
+              const on = s.online === "1", en = s.enabled === "on";
+              const name = ast ? ast.name : null;
+              const pk = ast ? ast.pubkey : null;
+              const p = ast && ast.packets;
+              const needsSetup = A.setup && s.configured !== "yes" && !on;
+              return (
+                <tr key={A.k}>
+                  <td><button className="btn ghost" style={{ padding: "4px 10px" }} onClick={() => go(A.route)}><Icon name={A.icon} size={16} />{A.label}</button>
+                    <div className="dim" style={{ fontSize: 12, marginTop: 2 }}>{A.what}</div></td>
+                  <td>{name ? <span title={pk}>{name} <span className="mono dim">{pk ? pk.slice(0, 8) : ""}</span></span> : <span className="dim">—</span>}</td>
+                  <td><Pill tone={on ? "ok" : en && !needsSetup ? "warn" : "neutral"} dot>{on ? "Running" : needsSetup ? "Not set up" : en ? "Starting…" : "Off"}</Pill></td>
+                  <td className="mono">{p ? `${p.recv ?? "—"} / ${p.sent ?? "—"}` : "—"}</td>
+                  <td style={{ textAlign: "right" }}>{needsSetup
+                    ? <button className="btn ghost" onClick={() => go(A.route)}>Set up first →</button>
+                    : <Toggle on={en} onChange={(v) => d.publish(A.topic, v ? "on" : "off")} labels={["Off", "On"]} />}</td>
+                </tr>);
+            })}</tbody>
+          </table>
+        </Card>
+
+        <Card title="Radio (modem service)" className="span-12"
+          sub="Owns the AD9361 and runs the LoRa modem in software; the apps share it (MeshCore's KISS modem protocol on 127.0.0.1:5020)"
           right={<Pill tone={online ? "ok" : "neutral"} dot>{online ? "Running" : "Off"}</Pill>}>
           {!st || !online ? <p className="dim">The modem runs while at least one MeshCore app is on, and stops (handing the radio back to the other Tezuka pages) when the last one is switched off.</p> : (
             <div className="kv-grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
@@ -848,9 +1090,6 @@ function MeshCoreModemPage({ d }) {
               <div className="kv"><span>AD9361 temp</span><b className="mono">{sdr.temp_c?.toFixed(1)} °C</b></div>
             </div>
           )}
-          <div style={{ display: "flex", gap: 8, marginTop: 16, flexWrap: "wrap" }}>
-            {apps.map(([k, l, en]) => <Pill key={k} tone={en === "on" ? "ok" : "neutral"} dot>{l}: {en === "on" ? "on" : "off"}</Pill>)}
-          </div>
         </Card>
 
         <McRadioCard d={d} />
@@ -876,11 +1115,11 @@ function MeshCoreModemPage({ d }) {
         </Card>}
 
         {st && online && <Card title="Recent receptions" sub="Last 40 packets decoded, including ones that failed their CRC" className="span-12" pad={false}>
-          <McRxTable log={st.rx_log} />
+          <McRxTable log={st.rx_log} nodes={mcKnownNodes(all)} />
         </Card>}
       </div>
     </div>
   );
 }
 
-Object.assign(window, { MeshCorePage, MeshCoreRoomPage, MeshCoreCompanionPage, MeshCoreObserverPage, MeshCoreModemPage });
+Object.assign(window, { MeshCorePage, MeshCoreRoomPage, MeshCoreCompanionPage, MeshCoreObserverPage, MeshCoreOverviewPage });

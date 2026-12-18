@@ -39,19 +39,19 @@ One **modem service** owns the radio and speaks MeshCore's own [KISS modem proto
 | 🔁 **Repeater** | `examples/simple_repeater` | Relays the mesh, admin from the MeshCore app |
 | 📱 **Companion** | `examples/companion_radio` | Your own chat node: the MeshCore phone/desktop app connects over the network (TCP port 5000), like a WiFi companion |
 | 💬 **Room server** | `examples/simple_room_server` | A bulletin board people log in to from the app |
-| 🌍 **Observer** | MQTT uplink | Reports every packet heard to the LetsMesh / MeshCore Canada analyzers; never transmits |
+| 🌍 **Observer** | `examples/simple_repeater`, repeat off | Reports every packet heard to the LetsMesh / MeshCore Canada analyzers. Like MeshCore's own observers it is a repeater node that never forwards: it adverts with its name and location, and you manage it like the repeater |
 
 When one app transmits, the others hear the packet as a nearby second radio would, so the apps see each other on the mesh.
 
-It ships as a package for **F5OEO's Tezuka firmware**, so the rest of the SDR keeps working, and each app gets **its own page in the Tezuka dashboard** (menu: MeshCore Repeater, with Companion, Room Server, Observer and Radio below it).
+It ships as a package for **F5OEO's Tezuka firmware**, so the rest of the SDR keeps working, and each app gets **its own page in the Tezuka dashboard** (menu: **MeshCore**, an overview with every app's switch, the shared radio and the packet log, and below it Repeater, Companion, Room Server and Observer).
 
 | | |
 |---|---|
 | 📻 **Every MeshCore radio mode** | All bandwidths from 7.8 to 500 kHz, SF5–SF12, CR 4/5–4/8, US/EU presets or custom. LDRO follows the same rule as RadioLib/MeshCore. |
 | 🔁 **Real repeater** | Unmodified MeshCore `simple_repeater`: flood and direct routing, ACL and admin/guest logins, neighbours, regions, stats. |
-| 🖥️ **Dashboard page** | Status, traffic, neighbours, radio presets, name and location, **every** repeater setting the MeshCore app can edit, passwords, live CLI console. One-click advert, discover, clock sync and restart. |
+| 🖥️ **Dashboard page** | Status, traffic, neighbours, radio presets, name and location, **every** repeater setting the MeshCore app can edit, passwords, live CLI console. One-click advert, discover, clock sync and restart. Each app shows its full public key and MeshCore's **contact QR code**, to scan in the MeshCore app. |
 | 🗺️ **Map & heard nodes** | Every advert the repeater hears (signature-checked) goes into a node list that survives restarts: names, type, hops, SNR/RSSI, and an OpenStreetMap map (drag, wheel and double-click zoom) with neighbour links. As in MeshCore's `BaseChatMesh`, only the first copy of each advert counts, so a relayed duplicate never overwrites the direct one, and zero-hop adverts show as heard directly. Neighbours get their names and are re-discovered automatically after a restart. |
-| 📶 **Receiver health** | Automatic gain (AD9361 slow-attack AGC) by default, or a fixed gain, saved across restarts. A live log of the last 40 receptions shows CRC failures and **ADC overload** per packet, so you can tell a bad link from a receiver that is too hot. |
+| 📶 **Receiver health** | Automatic gain (AD9361 slow-attack AGC) by default, or a fixed gain, saved across restarts. A live log of the last 40 receptions shows **who each packet is from and to** (names from the adverts heard, and the repeater it came through), CRC failures and **ADC overload** per packet, so you can tell a bad link from a receiver that is too hot. |
 | 🎯 **LTE frequency calibration** | Calibrates the AD9361's reference oscillator against LTE base stations (±0.05 ppm, GPS-locked) in about 15 s, from Tezuka's Calibrate page. Works in North America, where GSM-based Kalibrate has nothing to lock to. |
 | 🌍 **Internet reporting (observer)** | MQTT uplink in the community observer format (`meshcore/{IATA}/{PUBKEY}/packets`, signed-token login), so it feeds the **LetsMesh** and **MeshCore Canada** analyzers while the repeater keeps repeating. |
 | 🔋 **Mains powered** | Reports a fixed "full" battery to the mesh (configurable), so apps don't flag it as dying. |
@@ -107,8 +107,8 @@ flowchart LR
     MOD <-->|KISS, TCP 5020| REP[Repeater<br/>simple_repeater]
     MOD <-->|KISS| COMP[Companion<br/>companion_radio]
     MOD <-->|KISS| ROOM[Room server<br/>simple_room_server]
-    MOD -->|KISS| OBS[Observer<br/>MQTT uplink]
-    REP & ROOM & COMP & MOD <--> MQ[(Tezuka<br/>mosquitto)]
+    MOD <-->|KISS| OBS[Observer<br/>simple_repeater, repeat off<br/>+ MQTT uplink]
+    REP & ROOM & COMP & OBS & MOD <--> MQ[(Tezuka<br/>mosquitto)]
     MQ <--> UI[Dashboard pages]
   end
   N1 <-. LoRa .-> AD
@@ -119,7 +119,7 @@ flowchart LR
 * **`src/dsp`** contains the LoRa PHY: modulator, and a receiver that syncs on the preamble, estimates CFO and timing, decodes the header and payload, and estimates SNR and RSSI. It's verified on air against real MeshCore nodes, and in loopback across the full BW × SF × CR matrix.
 * **`src/radio`** is `SDRRadio`, a `mesh::Radio` implementation. It picks the sample rate per bandwidth (exactly 4 samples per chip, decimated by an integer), with an IF offset away from DC. It scores packets the same way MeshCore's `RadioLibWrapper` does, and estimates airtime. `KissRadio` is the `mesh::Radio` the apps use: a host of MeshCore's KISS modem protocol (one packet in flight, TxDone, RxMeta, channel busy), connected to the modem service.
 * **`src/modem`** is the modem service: `SDRRadio` behind MeshCore's KISS modem protocol on `127.0.0.1:5020`, for several apps at once. Received packets go to every app; transmissions take turns, and an app sees the channel as busy while another app's packet is waiting or on air.
-* **`src/app`** holds the processes around MeshCore's examples: repeater and room server (CLI and dashboard control), companion (the companion protocol over TCP through MeshCore's own Ethernet interface) and the observer.
+* **`src/app`** holds the processes around MeshCore's examples: repeater and room server (CLI and dashboard control), companion (the companion protocol over TCP through MeshCore's own Ethernet interface). The observer is the repeater process run with `--observer`.
 * **`src/sdr`** handles AD9361 setup over libiio. It uses `libad9361` to load the FIR the chip needs below 2.08 MSPS.
 * **`src/port`** contains the Arduino/board shims that let MeshCore's code build and run as a Linux process. MeshCore's `reboot` command restarts the service.
 * **`src/control`** has the local CLI (TCP `127.0.0.1:5010`), the MQTT control channel for the dashboard, and the **observer** uplink.
@@ -132,11 +132,11 @@ flowchart LR
 1. Download `tezuka-libre-*-meshcore.zip` from the [Releases](../../releases).
 2. Format an SD card as **FAT32** and copy everything in **`sdimg/`** to its root.
 3. Put the card in the LibreSDR, set it to boot from **SD**, and power it on.
-4. Open **http://&lt;libresdr-ip&gt;/** and go to **Application → MeshCore Repeater**. Switch it **On**, and pick your region preset in the Radio card.
-5. **Change the admin password** (Access card).
-6. Optional: switch on the **Companion** (then connect the MeshCore app by TCP to the LibreSDR's address, port 5000), the **Room Server** (it asks for its admin password before it first starts) or the **Observer**, from their pages under MeshCore Repeater.
+4. Open **http://&lt;libresdr-ip&gt;/** and go to **Application → MeshCore**. Pick your region preset in the Radio card and switch the **Repeater** on.
+5. On the Repeater page, **change the admin password** (Access card).
+6. Optional: switch on the **Companion** (then connect the MeshCore app by TCP to the LibreSDR's address, port 5000), the **Room Server** or the **Observer** (both ask for a name, admin password and optional location before they first start), from the MeshCore overview or their own pages.
 
-Updating from v0.1.x: the repeater keeps its identity, settings and start-at-boot choice. Internet reporting is now the Observer app, with its own key: switch it on from its page (it starts from the repeater's earlier reporting settings).
+Updating from v0.1.x: the repeater keeps its identity, settings and start-at-boot choice. Internet reporting is now the Observer app, with its own key: set it up and switch it on from its page (it starts from the repeater's earlier reporting settings).
 
 > [!IMPORTANT]
 > The default MeshCore admin password is `password`. Tezuka's MQTT/dashboard is unauthenticated on your LAN by design, so keep the device on a network you trust.
@@ -174,7 +174,7 @@ Every program takes `--help`. `meshcore-sdr-repeater-direct -u ip:<libresdr-ip>`
 
 ## 🌍 Internet reporting (observer)
 
-Normal MeshCore hardware has to choose between being a repeater or an observer. Here the **Observer** is an app of its own next to the repeater, with its own identity and name, so you can run both at once. Every packet the radio hears is published once:
+Normal MeshCore hardware has to choose between being a repeater or an observer. Here the **Observer** is an app of its own next to the repeater, with its own identity, name and location, so you can run both at once. As with MeshCore's own observers (a repeater with an uploader) it is MeshCore's `simple_repeater` with repeat off: it never forwards, and it adverts as a repeater (MeshCore has no observer node type), which is how the analyzer maps get its location. Every packet the radio hears is published once:
 
 | Topic | Content |
 |---|---|

@@ -42,11 +42,14 @@ MESHCORE_SDR_POST_EXTRACT_HOOKS += MESHCORE_SDR_ADD_PORT
 # The modem service and the MeshCore apps on it (S62meshcore), and ltecal (LTE frequency
 # calibration for Tezuka's Calibrate page). The CMake project also builds test tools and the
 # stand-alone repeater (meshcore-sdr-repeater-direct), which stay off the device.
-MESHCORE_SDR_PROGRAMS = modem repeater companion room observer
+MESHCORE_SDR_PROGRAMS = modem repeater companion room
 define MESHCORE_SDR_INSTALL_TARGET_CMDS
 	$(foreach p,$(MESHCORE_SDR_PROGRAMS),\
 		$(INSTALL) -D -m 0755 $(@D)/sdr/meshcore-sdr-$(p) $(TARGET_DIR)/usr/bin/meshcore-sdr-$(p)$(sep))
 	$(INSTALL) -D -m 0755 $(@D)/sdr/ltecal $(TARGET_DIR)/usr/bin/ltecal
+	# The Observer app is the repeater program (run with --observer), under its own name for
+	# pidof/killall. A hard link: with a symlink, busybox pidof matches /proc/PID/exe, the repeater.
+	ln -f $(TARGET_DIR)/usr/bin/meshcore-sdr-repeater $(TARGET_DIR)/usr/bin/meshcore-sdr-observer
 endef
 
 define MESHCORE_SDR_INSTALL_INIT_SYSV

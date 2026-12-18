@@ -20,7 +20,7 @@ index 221e55e..ac4a2dc 100644
  <script>
  // Append ?v=<timestamp> to every text/babel src so Babel's XHR always
 diff --git a/Dashboard/app.jsx b/Dashboard/app.jsx
-index 01b1cd7..c3c472f 100644
+index 01b1cd7..50503b7 100644
 --- a/Dashboard/app.jsx
 +++ b/Dashboard/app.jsx
 @@ -15,7 +15,7 @@ const VER = {
@@ -28,7 +28,7 @@ index 01b1cd7..c3c472f 100644
    { group: null, items: [["dashboard", "Dashboard", "dashboard"]] },
    { group: "RF", items: [["spectrum", "Spectrum", "spectrum"], ["radioastro", "Radio Astronomy", "target"], ["classifier", "Signal Classifier", "search"], ["arch", "Architecture", "chip"], ["maiasdr", "Maia SDR", "wave"]] },
 -  { group: "Application", items: [["datv", "DATV Controller", "datv", [["obs", "OBS Encoder", "monitor"]]], ["webtioune", "Webtioune", "play", [["analysis", "Analysis", "analysis"]]], ["transverter", "Transverter", "transverter"], ["iqtape", "IQ Tape", "tape"], ["siggen", "Signal generator", "wave"], ["rftest", "RF Test Frequencies", "rf"], ["radio", "Radio", "headphone"]] },
-+  { group: "Application", items: [["datv", "DATV Controller", "datv", [["obs", "OBS Encoder", "monitor"]]], ["webtioune", "Webtioune", "play", [["analysis", "Analysis", "analysis"]]], ["transverter", "Transverter", "transverter"], ["iqtape", "IQ Tape", "tape"], ["siggen", "Signal generator", "wave"], ["rftest", "RF Test Frequencies", "rf"], ["radio", "Radio", "headphone"], ["meshcore", "MeshCore Repeater", "repeat", [["mccompanion", "Companion", "user"], ["mcroom", "Room Server", "monitor"], ["mcobserver", "Observer", "analysis"], ["mcmodem", "Radio (modem)", "rf"]]]] },
++  { group: "Application", items: [["datv", "DATV Controller", "datv", [["obs", "OBS Encoder", "monitor"]]], ["webtioune", "Webtioune", "play", [["analysis", "Analysis", "analysis"]]], ["transverter", "Transverter", "transverter"], ["iqtape", "IQ Tape", "tape"], ["siggen", "Signal generator", "wave"], ["rftest", "RF Test Frequencies", "rf"], ["radio", "Radio", "headphone"], ["meshcore", "MeshCore", "network", [["mcrepeater", "Repeater", "repeat"], ["mccompanion", "Companion", "user"], ["mcroom", "Room Server", "door"], ["mcobserver", "Observer", "analysis"]]]] },
    { group: "System", items: [["versions", "Versions", "versions"], ["network", "Network", "network"], ["diagnostic", "Diagnostic", "pulse"], ["calibrate", "Calibrate", "target", [["kalibrate", "Kalibrate", "search"]]], ["performance", "Performance", "chip"], ["gpio", "GPIO", "circuit"], ["persistent", "Persistent", "save"], ["gps", "GPS", "mappin"], ["clkref", "Reference Clock", "clock"], ["midi", "MIDI controller", "sliders"], ["reboot", "Reboot", "power"]] },
    { group: "Documentation", items: [["docs", "Documentation", "book"]] },
  ];
@@ -37,19 +37,20 @@ index 01b1cd7..c3c472f 100644
  }
  
 -const TITLES = { dashboard: "Dashboard", spectrum: "Spectrum", radioastro: "Radio Astronomy", classifier: "Signal Classifier", datv: "DATV Controller", obs: "OBS Encoder", webtioune: "Webtioune", rftest: "RF Test Frequencies", maiasdr: "Maia SDR", transverter: "Transverter", iqtape: "IQ Tape", siggen: "Signal generator", radio: "Radio", calibrate: "Calibrate", analysis: "Analysis", arch: "Architecture", versions: "Versions & system", network: "Network", diagnostic: "Diagnostic", kalibrate: "Kalibrate from RF", performance: "Performance", gpio: "GPIO", persistent: "Persistent storage", gps: "GPS", clkref: "Reference Clock", midi: "MIDI controller", reboot: "Reboot", operator: "Operator", docs: "Documentation" };
-+const TITLES = { dashboard: "Dashboard", spectrum: "Spectrum", radioastro: "Radio Astronomy", classifier: "Signal Classifier", datv: "DATV Controller", obs: "OBS Encoder", webtioune: "Webtioune", rftest: "RF Test Frequencies", maiasdr: "Maia SDR", transverter: "Transverter", iqtape: "IQ Tape", siggen: "Signal generator", radio: "Radio", meshcore: "MeshCore Repeater", mccompanion: "MeshCore Companion", mcroom: "MeshCore Room Server", mcobserver: "MeshCore Observer", mcmodem: "MeshCore Radio (modem)", calibrate: "Calibrate", analysis: "Analysis", arch: "Architecture", versions: "Versions & system", network: "Network", diagnostic: "Diagnostic", kalibrate: "Kalibrate from RF", performance: "Performance", gpio: "GPIO", persistent: "Persistent storage", gps: "GPS", clkref: "Reference Clock", midi: "MIDI controller", reboot: "Reboot", operator: "Operator", docs: "Documentation" };
++const TITLES = { dashboard: "Dashboard", spectrum: "Spectrum", radioastro: "Radio Astronomy", classifier: "Signal Classifier", datv: "DATV Controller", obs: "OBS Encoder", webtioune: "Webtioune", rftest: "RF Test Frequencies", maiasdr: "Maia SDR", transverter: "Transverter", iqtape: "IQ Tape", siggen: "Signal generator", radio: "Radio", meshcore: "MeshCore", mcrepeater: "MeshCore Repeater", mccompanion: "MeshCore Companion", mcroom: "MeshCore Room Server", mcobserver: "MeshCore Observer", mcmodem: "MeshCore", calibrate: "Calibrate", analysis: "Analysis", arch: "Architecture", versions: "Versions & system", network: "Network", diagnostic: "Diagnostic", kalibrate: "Kalibrate from RF", performance: "Performance", gpio: "GPIO", persistent: "Persistent storage", gps: "GPS", clkref: "Reference Clock", midi: "MIDI controller", reboot: "Reboot", operator: "Operator", docs: "Documentation" };
  
  function Topbar({ onMenu, route, mqtt, ver }) {
    return (
-@@ -166,6 +166,11 @@ function App() {
+@@ -166,6 +166,12 @@ function App() {
        case "reboot": return <Reboot d={d} ver={ver} />;
        case "operator": return <Operator d={d} operator={op} />;
        case "radio": return <RadioPage d={d} />;
-+      case "meshcore": return <MeshCorePage d={d} />;
++      case "meshcore": return <MeshCoreOverviewPage d={d} navigate={setRoute} />;
++      case "mcrepeater": return <MeshCorePage d={d} />;
 +      case "mccompanion": return <MeshCoreCompanionPage d={d} />;
 +      case "mcroom": return <MeshCoreRoomPage d={d} />;
 +      case "mcobserver": return <MeshCoreObserverPage d={d} />;
-+      case "mcmodem": return <MeshCoreModemPage d={d} />;
++      case "mcmodem": return <MeshCoreOverviewPage d={d} navigate={setRoute} />;   // the old Radio (modem) page
        case "docs": return <Documentation />;
        default: return <Dashboard d={d} ver={ver} />;
      }
@@ -106,6 +107,18 @@ index d4eb1f0..d82dd55 100644
    }));
  
    // MQTT connection — ws://[hostname]:9001/mqtt  or  wss://[hostname]:9002/mqtt over HTTPS
+diff --git a/Dashboard/icons.jsx b/Dashboard/icons.jsx
+index cda678b..cb581a3 100644
+--- a/Dashboard/icons.jsx
++++ b/Dashboard/icons.jsx
+@@ -12,6 +12,7 @@ function Icon({ name, size = 20 }) {
+     settings: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" /></>,
+     menu: <><path d="M4 7h16M4 12h16M4 17h16" /></>,
+     search: <><circle cx="11" cy="11" r="7" /><path d="M21 21l-4-4" /></>,
++    door: <><path d="M5 21h14" /><path d="M7 21V4.5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1V21" /><circle cx="14" cy="12.5" r="0.9" fill="currentColor" stroke="none" /></>,
+     power: <><path d="M12 3v9" /><path d="M6.5 7a8 8 0 1 0 11 0" /></>,
+     bell: <><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6" /><path d="M10 20a2 2 0 0 0 4 0" /></>,
+     grid: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
 diff --git a/Dashboard/pages1.jsx b/Dashboard/pages1.jsx
 index 97bdef3..6de6429 100644
 --- a/Dashboard/pages1.jsx
@@ -190,7 +203,7 @@ index 37e424d..af855ab 100644
  
    // Canvas resize
 diff --git a/board/tezuka/common/overlay_tezuka/root/api_controller.sh b/board/tezuka/common/overlay_tezuka/root/api_controller.sh
-index 1ad84b6..e9f6733 100755
+index 1ad84b6..ae063e8 100755
 --- a/board/tezuka/common/overlay_tezuka/root/api_controller.sh
 +++ b/board/tezuka/common/overlay_tezuka/root/api_controller.sh
 @@ -328,6 +328,7 @@ dump_data () {
@@ -201,13 +214,13 @@ index 1ad84b6..e9f6733 100755
  
    # Reference clock status. On boards with the vctcxo_lock IP (VCXO_BASE
    # set at startup — see top of file), read real registers per
-@@ -676,6 +677,68 @@ poll_gps () {
+@@ -676,6 +677,72 @@ poll_gps () {
  #  MAIA-HTTPD REST HELPERS
  # ============================================================
  
 +# MeshCore apps (package/meshcore-sdr, S62meshcore): which start at boot, from
 +# /mnt/jffs2/meshcore-apps.conf. The repeater's switch is meshcore/enabled, the others
-+# meshcore/<app>/enabled. meshcore/room/configured: the room server has had its first-start
++# meshcore/<app>/enabled. meshcore/{room,observer}/configured: that node has had its first-start
 +# settings (admin password), which the dashboard asks for before it can be switched on.
 +MC_APPS="repeater companion room observer"
 +mc_topic () { [ "$1" = repeater ] && echo "meshcore/enabled" || echo "meshcore/$1/enabled"; }
@@ -219,18 +232,22 @@ index 1ad84b6..e9f6733 100755
 +    [ -z "$v" ] && [ "$a" = repeater ] && v=$(timeout 3 fw_printenv -n meshcore_enabled 2>/dev/null)
 +    publish "$(mc_topic "$a")" "$([ "$v" = "1" ] && echo on || echo off)"
 +  done
-+  publish "meshcore/room/configured" "$([ -f /mnt/jffs2/meshcore-room/.configured ] && echo yes || echo no)"
++  for a in room observer; do
++    publish "meshcore/$a/configured" "$([ -f /mnt/jffs2/meshcore-$a/.configured ] && echo yes || echo no)"
++  done
++  # The name an observer from before v0.2 reported under, for its setup form.
++  publish "meshcore/observer/default_name" "$(sed -n 's/^name=//p' /mnt/jffs2/meshcore-observer/observer.conf 2>/dev/null | head -n 1)"
 +}
 +mc_switch () {   # app on|off
 +  /etc/init.d/S62meshcore app "$1" "$2" >/dev/null 2>&1
 +  publish_force "$(mc_topic "$1")" "$2"
 +}
-+# First-start settings for the room server, one CLI command per line; the app runs them
-+# before its first advert and deletes the file.
++# First-start settings for the room server or observer (app, CLI command), one command per
++# line; the app runs them before its first advert and deletes the file.
 +mc_setup () {
-+  local dir=/mnt/jffs2/meshcore-room
++  local dir=/mnt/jffs2/meshcore-$1
 +  mkdir -p "$dir"
-+  ( umask 077; printf '%s\n' "$1" >> "$dir/.setup" )
++  ( umask 077; printf '%s\n' "$2" >> "$dir/.setup" )
 +}
 +
 +# Radio tools that read the AD9361 themselves (kal, ltecal) cannot share it with the
@@ -270,7 +287,7 @@ index 1ad84b6..e9f6733 100755
  spectro_fps () {
    (
      local http_code
-@@ -995,6 +1058,33 @@ parse_cmd () {
+@@ -995,6 +1062,36 @@ parse_cmd () {
        fi
        publish_vpn_status &
      ;;
@@ -282,29 +299,32 @@ index 1ad84b6..e9f6733 100755
 +    meshcore/companion/enabled|meshcore/room/enabled|meshcore/observer/enabled)
 +      [ "$val" = "on" ] || val=off
 +      local app=${cmd#meshcore/}; app=${app%/enabled}
-+      # The room server starts only once it has an admin password of its own.
-+      if [ "$app" = room ] && [ "$val" = on ] && [ ! -f /mnt/jffs2/meshcore-room/.configured ]; then
-+        publish_force "meshcore/room/enabled" "off"; return
++      # The room server and observer start only once they have an admin password of their own.
++      if [ "$app" != companion ] && [ "$val" = on ] && [ ! -f "/mnt/jffs2/meshcore-$app/.configured" ]; then
++        publish_force "meshcore/$app/enabled" "off"; return
 +      fi
 +      mc_switch "$app" "$val"
 +    ;;
-+    meshcore/room/setup_name)
-+      [ -n "$val" ] && mc_setup "set name $val"
-+    ;;
-+    meshcore/room/setup_guest)
-+      [ -n "$val" ] && mc_setup "set guest.password $val"
-+    ;;
-+    meshcore/room/setup_password)
-+      # Required, and sent last: it marks the room server ready to switch on.
-+      [ -n "$val" ] || return
-+      mc_setup "password $val"
-+      touch /mnt/jffs2/meshcore-room/.configured
-+      publish_force "meshcore/room/configured" "yes"
++    meshcore/room/setup_*|meshcore/observer/setup_*)
++      local app=${cmd#meshcore/}; app=${app%%/*}
++      case "${cmd##*/setup_}" in
++        name) [ -n "$val" ] && mc_setup "$app" "set name $val" ;;
++        guest) [ -n "$val" ] && mc_setup "$app" "set guest.password $val" ;;
++        lat) [ -n "$val" ] && mc_setup "$app" "set lat $val" ;;
++        lon) [ -n "$val" ] && mc_setup "$app" "set lon $val" ;;
++        password)
++          # Required, and sent last: it marks the node ready to switch on.
++          [ -n "$val" ] || return
++          mc_setup "$app" "password $val"
++          touch "/mnt/jffs2/meshcore-$app/.configured"
++          publish_force "meshcore/$app/configured" "yes"
++        ;;
++      esac
 +    ;;
      classifier/enabled)
        if [ "$val" = "on" ]; then
          fw_setenv classifier_enabled "1" 2>/dev/null &
-@@ -1117,12 +1207,73 @@ parse_cmd () {
+@@ -1117,12 +1214,73 @@ parse_cmd () {
          /usr/bin/mosquitto_pub -r -i "tezuka_env" \
            -t "state/system/env/$param" -m "${result#*=}" ) &
      ;;
@@ -378,7 +398,7 @@ index 1ad84b6..e9f6733 100755
          echo "$XO_BASE" > "${folder}xo_correction" 2>/dev/null
          cur_gain=$(awk '{print int($1)}' "${folder}in_voltage0_hardwaregain" 2>/dev/null)
          json="["; first=1
-@@ -1133,14 +1284,18 @@ parse_cmd () {
+@@ -1133,14 +1291,18 @@ parse_cmd () {
              json+="{\"chan\":${BASH_REMATCH[1]},\"freq\":${BASH_REMATCH[2]},\"power\":${BASH_REMATCH[3]}}"
              first=0
            fi
@@ -399,7 +419,7 @@ index 1ad84b6..e9f6733 100755
        ) &
      ;;
      system/kalibrate/run)
-@@ -1149,6 +1304,7 @@ parse_cmd () {
+@@ -1149,6 +1311,7 @@ parse_cmd () {
          kpub()  { /usr/bin/mosquitto_pub    -i "$KID" -t "state/system/kalibrate/$1" -m "$2"; }
          kpub_r(){ /usr/bin/mosquitto_pub -r -i "$KID" -t "state/system/kalibrate/$1" -m "$2"; }
          kpub_r "status" "calibrating"
@@ -407,7 +427,7 @@ index 1ad84b6..e9f6733 100755
          echo "$XO_BASE" > "${folder}xo_correction" 2>/dev/null
          cur_gain=$(awk '{print int($1)}' "${folder}in_voltage0_hardwaregain" 2>/dev/null)
          ppm=""; ppb=""
-@@ -1158,7 +1314,7 @@ parse_cmd () {
+@@ -1158,7 +1321,7 @@ parse_cmd () {
              ppm="${BASH_REMATCH[1]}"
              ppb="${BASH_REMATCH[2]}"
            fi
@@ -416,7 +436,7 @@ index 1ad84b6..e9f6733 100755
          if [ -n "$ppm" ]; then
            new_xo=$(awk "BEGIN{printf \"%d\", $XO_BASE + $XO_BASE * $ppm / 1000000}")
            echo "$new_xo" > "${folder}xo_correction" 2>/dev/null
-@@ -1168,9 +1324,12 @@ parse_cmd () {
+@@ -1168,9 +1331,12 @@ parse_cmd () {
            kpub_r "result_ppm" "$ppm"
            kpub_r "result_ppb" "$ppb"
            kpub_r "status" "done"

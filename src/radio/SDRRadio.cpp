@@ -142,6 +142,7 @@ int SDRRadio::recvRaw(uint8_t* bytes, int sz) {
     e.rssi_dbfs = p.rssi_dbfs;
     e.rssi_dbm = toDbm(p.rssi_dbfs);
     e.gain_db = cur_gain_db_.load();
+    if (p.crc_ok) packetWho(p.payload.data(), (int)p.payload.size(), e.who);
     e.overload = p.rssi_dbfs > -4.0f;   // a full-scale chirp is 0 dBFS: within 4 dB means the ADC clips
     if (e.overload) n_overloads_++;
     std::lock_guard<std::mutex> lk(ev_mu_);

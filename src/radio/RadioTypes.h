@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include "radio/PacketInfo.h"
 
 // One reception attempt (good or failed CRC), for the dashboard's "recent receptions" list.
 struct RxEvent {
@@ -11,6 +12,7 @@ struct RxEvent {
   uint8_t header = 0;     // MeshCore packet header byte (good packets)
   float snr = 0, rssi_dbm = 0, rssi_dbfs = 0, gain_db = 0;
   bool overload = false;  // signal at the top of the ADC range: likely clipped
+  PacketWho who;          // from / to / via / advert name (good packets)
 };
 
 struct RadioStatus {

@@ -33,9 +33,6 @@
 
 extern MyMesh the_mesh;  // defined in MeshCore's examples/simple_repeater/main.cpp
 
-#ifndef MESHCORE_SDR_ROLE
-#define MESHCORE_SDR_ROLE "repeater"
-#endif
 
 namespace control {
 
@@ -243,7 +240,7 @@ void deliver(const Command& c, const std::string& reply) {
 std::string sdrConfPath() { return g_config.data_dir + "/sdr.conf"; }
 
 #ifdef MESHCORE_SDR_KISS
-// The radio is shared: gain and RSSI calibration are set on the modem service (Modem page).
+// The radio is shared: gain and RSSI calibration are set on the modem service (dashboard MeshCore page).
 bool applyGain(const std::string&) { return false; }
 #else
 bool applyGain(const std::string& v) {
@@ -271,18 +268,26 @@ void saveSdrConf(const std::string& gain) {
   rename(tmp.c_str(), sdrConfPath().c_str());
 }
 
+// MQTT analyzer reporting (control/Observer.cpp): part of the repeater when it owns the radio;
+// on the shared modem only in the Observer app (the repeater program run with --observer).
+bool observerOn() {
+#ifdef MESHCORE_SDR_KISS
+  return g_config.observer;
+#else
+  return true;
+#endif
+}
+
 // Commands that belong to the SDR port rather than MeshCore. Returns true if handled.
 bool localCommand(const std::string& cmd, std::string& reply) {
   if (cmd == "status") {
     reply = statusJson();
     return true;
   }
-#ifndef MESHCORE_SDR_KISS   // on the shared modem the observer is an app of its own
-  if (observer::command(cmd, reply)) return true;
-#endif
+  if (observerOn() && observer::command(cmd, reply)) return true;
 #ifdef MESHCORE_SDR_KISS
   if (cmd.rfind("sdr gain ", 0) == 0 || cmd.rfind("sdr cal ", 0) == 0) {
-    reply = "Err - the radio is shared: set RX gain and calibration on the Modem page";
+    reply = "Err - the radio is shared: set RX gain and calibration on the dashboard's MeshCore page";
     return true;
   }
 #endif
@@ -363,12 +368,12 @@ std::string statusJson() {
 
   char buf[1024];
   snprintf(buf, sizeof buf,
-           "{\"name\":\"%s\",\"pubkey\":\"%s\",\"role\":\"" MESHCORE_SDR_ROLE "\",\"firmware\":\"%s\",\"build\":\"%s\","
+           "{\"name\":\"%s\",\"pubkey\":\"%s\",\"role\":\"%s\",\"firmware\":\"%s\",\"build\":\"%s\","
            "\"uptime_secs\":%lu,\"clock\":%lu,"
            "\"radio\":{\"freq\":%.4f,\"bw\":%.2f,\"sf\":%d,\"cr\":%d,\"tx_dbm\":%d},"
            "\"repeat\":%s,\"advert_interval_mins\":%d,\"flood_advert_interval_hours\":%d,"
            "\"lat\":%.6f,\"lon\":%.6f,\"airtime_factor\":%.2f,",
-           jsonEscape(p->node_name).c_str(), key, FIRMWARE_VERSION, FIRMWARE_BUILD_DATE, millis() / 1000UL,
+           jsonEscape(p->node_name).c_str(), key, g_config.role.c_str(), FIRMWARE_VERSION, FIRMWARE_BUILD_DATE, millis() / 1000UL,
            (unsigned long)rtc_clock.getCurrentTime(), p->freq, p->bw, p->sf, p->cr, p->tx_power_dbm,
            p->disable_fwd ? "false" : "true", p->advert_interval * 2, p->flood_advert_interval, p->node_lat,
            p->node_lon, p->airtime_factor);
@@ -400,9 +405,7 @@ std::string statusJson() {
            p->guest_password[0] ? "true" : "false");
   out += buf;
   out += "\"owner_info\":\"" + jsonEscape(owner) + "\"},";
-#ifndef MESHCORE_SDR_KISS
-  out += "\"observer\":" + observer::describe() + ",";
-#endif
+  if (observerOn()) out += "\"observer\":" + observer::describe() + ",";
   out += "\"core\":" + jsonOrNull(cli("stats-core")) + ",";
   out += "\"radio_stats\":" + jsonOrNull(cli("stats-radio")) + ",";
   out += "\"packets\":" + jsonOrNull(cli("stats-packets")) + ",";
@@ -410,11 +413,13 @@ std::string statusJson() {
   out += "\"nodes\":" + nodedb::json(100) + ",";
   std::string rx = "[";
   for (const RxEvent& e : radio_driver.recentRx()) {
+    char who[96];
+    packetWhoJson(e.who, who, sizeof who);
     snprintf(buf, sizeof buf,
              "%s{\"t\":%ld,\"ok\":%s,\"len\":%d,\"type\":%d,\"route\":%d,\"snr\":%.1f,\"rssi\":%.0f,\"dbfs\":%.1f,"
-             "\"gain\":%.0f,\"overload\":%s}",
+             "\"gain\":%.0f,\"overload\":%s%s}",
              rx.size() > 1 ? "," : "", e.time, e.ok ? "true" : "false", e.len, e.ok ? (e.header >> 2) & 0x0F : -1,
-             e.ok ? e.header & 0x03 : -1, e.snr, e.rssi_dbm, e.rssi_dbfs, e.gain_db, e.overload ? "true" : "false");
+             e.ok ? e.header & 0x03 : -1, e.snr, e.rssi_dbm, e.rssi_dbfs, e.gain_db, e.overload ? "true" : "false", who);
     rx += buf;
   }
   out += "\"rx_log\":" + rx + "]}";
@@ -430,13 +435,10 @@ using namespace control;
 void ethernet_start_task() {
   startTcp();
   radio_driver.packet_tap = [](bool tx, const uint8_t* raw, int len, float snr, float rssi, float score, uint32_t air) {
-#ifndef MESHCORE_SDR_KISS
-    observer::onPacket(tx, raw, len, snr, rssi, score, air);
-#endif
+    if (observerOn()) observer::onPacket(tx, raw, len, snr, rssi, score, air);
     if (!tx) nodedb::onReceived(raw, len, snr, rssi);
   };
-#ifndef MESHCORE_SDR_KISS
-  {
+  if (observerOn()) {
     observer::Host h;
     h.id = &the_mesh.self_id;
     h.name = [] { return std::string(the_mesh.getNodePrefs()->node_name); };
@@ -449,9 +451,8 @@ void ethernet_start_task() {
     h.status = [] { return radio_driver.status(); };
     h.batt_mv = [] { return (unsigned)board.getBattMilliVolts(); };
     observer::setHost(h);
+    observer::begin(g_config.data_dir);
   }
-  observer::begin(g_config.data_dir);
-#endif
   nodedb::begin(g_config.data_dir);
 #ifndef MESHCORE_SDR_KISS
   loadSdrConf();
@@ -462,9 +463,11 @@ void ethernet_start_task() {
 }
 
 void ethernet_loop_maintain() {
-#ifndef MESHCORE_SDR_KISS
-  observer::loop();
-#endif
+  if (observerOn()) observer::loop();
+  // An observer node listens and reports; it never forwards (MeshCore's "set repeat off"),
+  // whoever changes it (CLI, remote admin).
+  if (g_config.observer && !the_mesh.getNodePrefs()->disable_fwd)
+    fprintf(stderr, "observer: %s\n", cli("set repeat off").c_str());
   nodedb::maintain();
   // MeshCore keeps neighbours in RAM only: ask the repeaters around us once after start-up
   // (the same "discover.neighbors" the dashboard button sends) so the list refills in seconds.

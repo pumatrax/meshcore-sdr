@@ -6,7 +6,8 @@
 #   repeater    simple_repeater      /mnt/jffs2/meshcore            CLI 5010, MQTT meshcore
 #   companion   companion_radio      /mnt/jffs2/meshcore-companion  MeshCore app on TCP 5000
 #   room        simple_room_server   /mnt/jffs2/meshcore-room       CLI 5040, MQTT meshcore/room
-#   observer    MQTT packet uplink   /mnt/jffs2/meshcore-observer   CLI 5030, MQTT meshcore/observer
+#   observer    simple_repeater,     /mnt/jffs2/meshcore-observer   CLI 5030, MQTT meshcore/observer
+#               repeat off, MQTT analyzer uplink (meshcore-sdr-observer is meshcore-sdr-repeater)
 #
 # The modem (/mnt/jffs2/meshcore-modem, KISS on 127.0.0.1:5020, MQTT meshcore/modem) runs
 # while any app is on. Which apps start at boot is kept in /mnt/jffs2/meshcore-apps.conf
@@ -202,19 +203,35 @@ stop_modem() {
 }
 
 start_app() {
-	local n=$1 extra setup
+	local n=$1 extra setup d
 	running "$n" && return 0
+	case "$n" in
+		room|observer)
+			# They start only once they have an admin password of their own (set up from the
+			# dashboard), so they never advert with MeshCore's default.
+			if [ ! -f "$(data_of "$n")/.configured" ]; then
+				echo "$n: not set up yet (dashboard)" >&2
+				return 0
+			fi ;;
+	esac
 	start_modem || return 1
 	extra=""
 	case "$n" in
-		repeater|room)
+		observer)
+			extra="-O -p 5030 -t meshcore/observer"
+			# First start: the repeater's earlier internet-reporting settings (not its name).
+			d=$(data_of observer)
+			if [ ! -f "$d/observer.conf" ] && [ -f /mnt/jffs2/meshcore/observer.conf ]; then
+				mkdir -p "$d"
+				(umask 077; grep -v '^name=' /mnt/jffs2/meshcore/observer.conf > "$d/observer.conf")
+			fi ;;
+	esac
+	case "$n" in
+		repeater|room|observer)
 			# First-start settings from the dashboard (name, passwords): applied before the
 			# node's first advert, then deleted by the app.
 			setup=$(data_of "$n")/.setup
-			[ -s "$setup" ] && extra="-S $setup" ;;
-		observer)
-			# Start from the repeater's internet-reporting settings (not its name).
-			[ -f /mnt/jffs2/meshcore/observer.conf ] && extra="-i /mnt/jffs2/meshcore/observer.conf" ;;
+			[ -s "$setup" ] && extra="$extra -S $setup" ;;
 	esac
 	spawn "$n" $extra
 }

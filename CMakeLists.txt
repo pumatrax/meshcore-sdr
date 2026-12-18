@@ -181,12 +181,10 @@ target_compile_definitions(meshcore-sdr-companion PRIVATE ADVERT_NAME="LibreSDR 
 #   (MeshCore's core, in meshcore-sdr-kiss, does not use them).
 target_include_directories(meshcore-sdr-companion PRIVATE ${MC}/examples/companion_radio)
 
-# The MQTT observer as an app of its own on the modem: its own identity, never transmits.
-add_executable(meshcore-sdr-observer src/app/observer_main.cpp src/control/Observer.cpp)
-meshcore_sdr_common(meshcore-sdr-observer)
-target_link_libraries(meshcore-sdr-observer meshcore-sdr-kiss)
+# The Observer app is meshcore-sdr-repeater run with --observer: a repeater node of its own with
+# repeat off that reports what it hears to MQTT analyzers (control/Observer.cpp).
 
-install(TARGETS meshcore-sdr-modem meshcore-sdr-repeater meshcore-sdr-repeater-direct meshcore-sdr-observer
+install(TARGETS meshcore-sdr-modem meshcore-sdr-repeater meshcore-sdr-repeater-direct
   meshcore-sdr-room meshcore-sdr-companion RUNTIME DESTINATION bin)
 
 # ltecal: measure/correct the AD9361 XO against LTE base stations (Tezuka Calibrate page)
@@ -200,6 +198,6 @@ if(AD9361_LIBRARY AND AD9361_INCLUDE_DIR)
 endif()
 
 # The apps are not time-critical (the modem does the signal processing): build them for size.
-foreach(t meshcore-sdr-repeater meshcore-sdr-room meshcore-sdr-companion meshcore-sdr-observer)
+foreach(t meshcore-sdr-repeater meshcore-sdr-room meshcore-sdr-companion)
   target_compile_options(${t} PRIVATE -Os)
 endforeach()

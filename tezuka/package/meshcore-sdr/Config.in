@@ -12,10 +12,11 @@ config BR2_PACKAGE_MESHCORE_SDR
 	  apps, each a node with its own identity: repeater
 	  (simple_repeater), companion (companion_radio, for the
 	  MeshCore phone/desktop app over TCP port 5000), room server
-	  (simple_room_server) and an MQTT observer.
+	  (simple_room_server) and an observer (simple_repeater with repeat
+	  off, reporting to MQTT analyzers).
 
 	  Switched on and configured from the Tezuka dashboard (menu:
-	  MeshCore Repeater). /etc/init.d/S62meshcore app NAME on|off
+	  MeshCore). /etc/init.d/S62meshcore app NAME on|off
 	  does the same from a shell.
 
 	  https://github.com/meshcore-dev/MeshCore

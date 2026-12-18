@@ -123,6 +123,7 @@ int KissRadio::recvRaw(uint8_t* bytes, int sz) {
     e.header = n > 0 ? bytes[0] : 0;
     e.snr = it.snr;
     e.rssi_dbm = it.rssi;
+    packetWho(bytes, n, e.who);
     std::lock_guard<std::mutex> lk(ev_mu_);
     events_.push_back(e);
     while (events_.size() > 40) events_.pop_front();
