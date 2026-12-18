@@ -197,7 +197,8 @@ Payload format follows [Cisien/meshcoretomqtt](https://github.com/Cisien/meshcor
 | ✅ Busy-channel reception | Packets from nodes talking through the repeater decode cleanly while it relays (the RX stream no longer loses samples while a reply is being built); live `rx_gaps` counter |
 | ✅ LTE calibration | 4 cells in 12–20 s on bands 12/13/14; cells agree within 0.003 ppm; after Apply the error reads 0.008 ppm |
 | ✅ Shared modem | Repeater on the modem service: 20-minute soak on air, 16 transmissions, 0 failures, 0 RX sample gaps; TxDone well inside MeshCore's send timeout (streamed TX, first samples on air after 12 ms) |
-| ✅ Room server, observer | Run next to the repeater on the modem, each with its own identity; they hear the repeater's packets as a second radio would |
+| ✅ Room server, observer | Run next to the repeater on the modem, each with its own identity; they hear the repeater's packets as a second radio would. On air: room server logins from the MeshCore app; the observer's advert relayed by the mesh and placed on the LetsMesh map; pings answered by the repeater |
+| ✅ Sharing the radio | Tezuka pages that take the AD9361's RX stream (Radio, IQ Tape) no longer leave MeshCore deaf: the modem re-creates its RX buffer within about half a second. MeshCore's main switch frees the radio for them |
 | 🟡 Companion | Companion protocol checked over TCP (device info, self info, contacts saved and reloaded); not yet tried with the MeshCore phone app |
 | 🟡 RSSI calibration | Approximate; noise floor reads low |
 | ℹ️ TX power | About +7 dBm max from the AD9361 (no PA on the LibreSDR) |
