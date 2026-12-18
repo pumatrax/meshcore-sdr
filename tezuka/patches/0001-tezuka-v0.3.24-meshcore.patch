@@ -20,7 +20,7 @@ index 221e55e..ac4a2dc 100644
  <script>
  // Append ?v=<timestamp> to every text/babel src so Babel's XHR always
 diff --git a/Dashboard/app.jsx b/Dashboard/app.jsx
-index 01b1cd7..50503b7 100644
+index 01b1cd7..673328b 100644
 --- a/Dashboard/app.jsx
 +++ b/Dashboard/app.jsx
 @@ -15,7 +15,7 @@ const VER = {
@@ -32,7 +32,39 @@ index 01b1cd7..50503b7 100644
    { group: "System", items: [["versions", "Versions", "versions"], ["network", "Network", "network"], ["diagnostic", "Diagnostic", "pulse"], ["calibrate", "Calibrate", "target", [["kalibrate", "Kalibrate", "search"]]], ["performance", "Performance", "chip"], ["gpio", "GPIO", "circuit"], ["persistent", "Persistent", "save"], ["gps", "GPS", "mappin"], ["clkref", "Reference Clock", "clock"], ["midi", "MIDI controller", "sliders"], ["reboot", "Reboot", "power"]] },
    { group: "Documentation", items: [["docs", "Documentation", "book"]] },
  ];
-@@ -83,7 +83,7 @@ function Sidebar({ route, setRoute, collapsed, labels, operator }) {
+@@ -28,7 +28,22 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+   "monoReadout": true
+ }/*EDITMODE-END*/;
+ 
+-function Sidebar({ route, setRoute, collapsed, labels, operator }) {
++// MeshCore's main switch, on its menu item (package/meshcore-sdr): all of MeshCore on or off.
++function McPowerSwitch({ power, live, onChange }) {
++  const on = power !== "off";
++  return (
++    <span role="switch" aria-checked={on} tabIndex={0}
++      title={on ? (live ? "MeshCore is on and using the radio. Click to switch all of MeshCore off." : "MeshCore is on. Click to switch it off.") : "MeshCore is off (stays off after a reboot). Click to switch it on."}
++      onClick={(e) => { e.stopPropagation(); onChange(!on); }}
++      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); onChange(!on); } }}
++      style={{ marginLeft: "auto", marginRight: 6, width: 30, height: 16, borderRadius: 8, flex: "none", position: "relative", cursor: "pointer",
++        background: on ? (live ? "#4cd08a" : "#f5b301") : "rgba(255,255,255,0.18)", transition: "background .15s" }}>
++      <span style={{ position: "absolute", top: 2, left: on ? 16 : 2, width: 12, height: 12, borderRadius: 6, background: "#fff", transition: "left .15s" }} />
++    </span>
++  );
++}
++
++function Sidebar({ route, setRoute, collapsed, labels, operator, mc }) {
+   return (
+     <aside className={`sidebar ${collapsed ? "collapsed" : ""}`}>
+       <a className="brand" href="https://github.com/F5OEO/tezuka_fw" target="_blank" rel="noopener noreferrer">
+@@ -52,6 +67,7 @@ function Sidebar({ route, setRoute, collapsed, labels, operator }) {
+                   <button className={`nav-item ${route === key ? "active" : ""}${disabled ? " nav-disabled" : ""}`} onClick={disabled ? undefined : () => setRoute(key)} title={label}>
+                     <Icon name={icon} size={20} />
+                     {!collapsed && labels && <span>{label}</span>}
++                    {!collapsed && labels && key === "meshcore" && mc && <McPowerSwitch {...mc} />}
+                     {!collapsed && labels && children && <span className={`nav-caret ${open ? "open" : ""}`}><Icon name="chevron" size={14} /></span>}
+                     {route === key && <i className="nav-bar" />}
+                   </button>
+@@ -83,7 +99,7 @@ function Sidebar({ route, setRoute, collapsed, labels, operator }) {
    );
  }
  
@@ -41,10 +73,23 @@ index 01b1cd7..50503b7 100644
  
  function Topbar({ onMenu, route, mqtt, ver }) {
    return (
-@@ -166,6 +166,12 @@ function App() {
+@@ -144,8 +160,8 @@ function App() {
+       case "classifier": return <ClassifierPage d={d} />;
+       case "datv": return <DATV d={d} callsign={op.callsign} />;
+       case "transverter": return <Transverter d={d} />;
+-      case "iqtape": return <IQTape d={d} />;
+-      case "siggen": return <SigGen d={d} callsign={op.callsign} />;
++      case "iqtape": return <><McRadioBusy d={d} /><IQTape d={d} /></>;
++      case "siggen": return <><McRadioBusy d={d} /><SigGen d={d} callsign={op.callsign} /></>;
+       case "rftest": return <RfTest d={d} />;
+       case "calibrate": return <Calibrate d={d} navigate={setRoute} />;
+       case "analysis": return <Analysis d={d} />;
+@@ -165,7 +181,13 @@ function App() {
+       case "midi": return <MidiPage d={d} />;
        case "reboot": return <Reboot d={d} ver={ver} />;
        case "operator": return <Operator d={d} operator={op} />;
-       case "radio": return <RadioPage d={d} />;
+-      case "radio": return <RadioPage d={d} />;
++      case "radio": return <><McRadioBusy d={d} /><RadioPage d={d} /></>;
 +      case "meshcore": return <MeshCoreOverviewPage d={d} navigate={setRoute} />;
 +      case "mcrepeater": return <MeshCorePage d={d} />;
 +      case "mccompanion": return <MeshCoreCompanionPage d={d} />;
@@ -54,6 +99,16 @@ index 01b1cd7..50503b7 100644
        case "docs": return <Documentation />;
        default: return <Dashboard d={d} ver={ver} />;
      }
+@@ -173,7 +195,8 @@ function App() {
+ 
+   return (
+     <div className="app" data-density={t.density}>
+-      <Sidebar route={route} setRoute={(r) => setRoute(r)} collapsed={collapsed} labels={t.labels} operator={op} />
++      <Sidebar route={route} setRoute={(r) => setRoute(r)} collapsed={collapsed} labels={t.labels} operator={op}
++        mc={{ power: (d.meshcore || {}).power, live: ((d.meshcore || {}).modem || {}).online === "1", onChange: (v) => d.publish("meshcore/power", v ? "on" : "off") }} />
+       <div className="main">
+         <Topbar onMenu={() => setCollapsed((c) => !c)} route={route} mqtt={d.mqtt} ver={ver} />
+         <div className="scroll" key={route}>{page()}</div>
 diff --git a/Dashboard/bundle.py b/Dashboard/bundle.py
 index 33ba1e2..6520314 100644
 --- a/Dashboard/bundle.py
@@ -203,7 +258,7 @@ index 37e424d..af855ab 100644
  
    // Canvas resize
 diff --git a/board/tezuka/common/overlay_tezuka/root/api_controller.sh b/board/tezuka/common/overlay_tezuka/root/api_controller.sh
-index 1ad84b6..ae063e8 100755
+index 1ad84b6..9f35be5 100755
 --- a/board/tezuka/common/overlay_tezuka/root/api_controller.sh
 +++ b/board/tezuka/common/overlay_tezuka/root/api_controller.sh
 @@ -328,6 +328,7 @@ dump_data () {
@@ -214,7 +269,7 @@ index 1ad84b6..ae063e8 100755
  
    # Reference clock status. On boards with the vctcxo_lock IP (VCXO_BASE
    # set at startup — see top of file), read real registers per
-@@ -676,6 +677,72 @@ poll_gps () {
+@@ -676,6 +677,77 @@ poll_gps () {
  #  MAIA-HTTPD REST HELPERS
  # ============================================================
  
@@ -235,12 +290,17 @@ index 1ad84b6..ae063e8 100755
 +  for a in room observer; do
 +    publish "meshcore/$a/configured" "$([ -f /mnt/jffs2/meshcore-$a/.configured ] && echo yes || echo no)"
 +  done
++  # Main switch for all of MeshCore (power=0 in the apps file: off, also at boot).
++  v=$(sed -n "s/^power=//p" /mnt/jffs2/meshcore-apps.conf 2>/dev/null | tail -n 1)
++  publish "meshcore/power" "$([ "$v" = "0" ] && echo off || echo on)"
 +  # The name an observer from before v0.2 reported under, for its setup form.
 +  publish "meshcore/observer/default_name" "$(sed -n 's/^name=//p' /mnt/jffs2/meshcore-observer/observer.conf 2>/dev/null | head -n 1)"
 +}
 +mc_switch () {   # app on|off
 +  /etc/init.d/S62meshcore app "$1" "$2" >/dev/null 2>&1
 +  publish_force "$(mc_topic "$1")" "$2"
++  # Switching an app on also turns MeshCore's main switch back on.
++  [ "$2" = on ] && publish_force "meshcore/power" "on"
 +}
 +# First-start settings for the room server or observer (app, CLI command), one command per
 +# line; the app runs them before its first advert and deletes the file.
@@ -287,10 +347,21 @@ index 1ad84b6..ae063e8 100755
  spectro_fps () {
    (
      local http_code
-@@ -995,6 +1062,36 @@ parse_cmd () {
+@@ -995,6 +1067,47 @@ parse_cmd () {
        fi
        publish_vpn_status &
      ;;
++    meshcore/power)
++      # Main switch: all of MeshCore off (radio back to the other pages) or on, kept for boot.
++      if [ "$val" = "restart" ]; then
++        # Restart: the modem and every app that is on (when MeshCore is on).
++        /etc/init.d/S62meshcore restart >/dev/null 2>&1
++        return
++      fi
++      [ "$val" = "on" ] || val=off
++      /etc/init.d/S62meshcore power "$val" >/dev/null 2>&1
++      publish_force "meshcore/power" "$val"
++    ;;
 +    meshcore/enabled)
 +      # MeshCore repeater (package/meshcore-sdr): on/off now and at boot.
 +      [ "$val" = "on" ] || val=off
@@ -324,7 +395,7 @@ index 1ad84b6..ae063e8 100755
      classifier/enabled)
        if [ "$val" = "on" ]; then
          fw_setenv classifier_enabled "1" 2>/dev/null &
-@@ -1117,12 +1214,73 @@ parse_cmd () {
+@@ -1117,12 +1230,73 @@ parse_cmd () {
          /usr/bin/mosquitto_pub -r -i "tezuka_env" \
            -t "state/system/env/$param" -m "${result#*=}" ) &
      ;;
@@ -398,7 +469,7 @@ index 1ad84b6..ae063e8 100755
          echo "$XO_BASE" > "${folder}xo_correction" 2>/dev/null
          cur_gain=$(awk '{print int($1)}' "${folder}in_voltage0_hardwaregain" 2>/dev/null)
          json="["; first=1
-@@ -1133,14 +1291,18 @@ parse_cmd () {
+@@ -1133,14 +1307,18 @@ parse_cmd () {
              json+="{\"chan\":${BASH_REMATCH[1]},\"freq\":${BASH_REMATCH[2]},\"power\":${BASH_REMATCH[3]}}"
              first=0
            fi
@@ -419,7 +490,7 @@ index 1ad84b6..ae063e8 100755
        ) &
      ;;
      system/kalibrate/run)
-@@ -1149,6 +1311,7 @@ parse_cmd () {
+@@ -1149,6 +1327,7 @@ parse_cmd () {
          kpub()  { /usr/bin/mosquitto_pub    -i "$KID" -t "state/system/kalibrate/$1" -m "$2"; }
          kpub_r(){ /usr/bin/mosquitto_pub -r -i "$KID" -t "state/system/kalibrate/$1" -m "$2"; }
          kpub_r "status" "calibrating"
@@ -427,7 +498,7 @@ index 1ad84b6..ae063e8 100755
          echo "$XO_BASE" > "${folder}xo_correction" 2>/dev/null
          cur_gain=$(awk '{print int($1)}' "${folder}in_voltage0_hardwaregain" 2>/dev/null)
          ppm=""; ppb=""
-@@ -1158,7 +1321,7 @@ parse_cmd () {
+@@ -1158,7 +1337,7 @@ parse_cmd () {
              ppm="${BASH_REMATCH[1]}"
              ppb="${BASH_REMATCH[2]}"
            fi
@@ -436,7 +507,7 @@ index 1ad84b6..ae063e8 100755
          if [ -n "$ppm" ]; then
            new_xo=$(awk "BEGIN{printf \"%d\", $XO_BASE + $XO_BASE * $ppm / 1000000}")
            echo "$new_xo" > "${folder}xo_correction" 2>/dev/null
-@@ -1168,9 +1331,12 @@ parse_cmd () {
+@@ -1168,9 +1347,12 @@ parse_cmd () {
            kpub_r "result_ppm" "$ppm"
            kpub_r "result_ppb" "$ppb"
            kpub_r "status" "done"

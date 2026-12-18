@@ -16,6 +16,8 @@
 #   S62meshcore start|stop|restart [force]   all enabled apps ("force": start the repeater
 #                                            even if no app is enabled)
 #   S62meshcore app NAME on|off              switch one app on or off (saved for boot)
+#   S62meshcore power on|off                 main switch for all of MeshCore (saved for boot;
+#                                            each app keeps its own on/off)
 #   S62meshcore status                       which apps are running
 #
 # Each process is restarted if it exits: MeshCore's "reboot" CLI command exits it on purpose.
@@ -59,6 +61,11 @@ conf_init() {
 enabled() {
 	conf_init
 	[ "$(sed -n "s/^$1=//p" "$CONF" | tail -n 1)" = "1" ]
+}
+# Main switch (power=0: MeshCore stays off, also at boot). Missing means on.
+powered() {
+	conf_init
+	[ "$(sed -n "s/^power=//p" "$CONF" | tail -n 1)" != "0" ]
 }
 set_enabled() {
 	conf_init
@@ -211,7 +218,7 @@ start_app() {
 			# dashboard), so they never advert with MeshCore's default.
 			if [ ! -f "$(data_of "$n")/.configured" ]; then
 				echo "$n: not set up yet (dashboard)" >&2
-				return 0
+				return 3
 			fi ;;
 	esac
 	start_modem || return 1
@@ -252,13 +259,20 @@ start() {
 	local a
 	printf "Starting meshcore: "
 	conf_init
+	if [ "$1" != force ] && ! powered; then
+		echo "off (main switch)"
+		return 0
+	fi
 	if ! any_enabled && [ "$1" != force ]; then
 		echo "disabled"
 		return 0
 	fi
+	[ "$1" = force ] && set_enabled power 1
 	[ "$1" = force ] && ! any_enabled && set_enabled repeater 1
 	for a in $APPS; do
-		enabled "$a" && { start_app "$a" || return 1; printf "%s " "$a"; }
+		enabled "$a" || continue
+		start_app "$a"
+		case $? in 0) printf "%s " "$a" ;; 3) ;; *) return 1 ;; esac
 	done
 	echo "OK"
 }
@@ -268,11 +282,16 @@ stop() {
 	printf "Stopping meshcore: "
 	for a in $APPS; do kill_one "$a"; done
 	stop_modem
+	# The status the stopped processes left behind is stale: the dashboard shows them as off.
+	for a in meshcore meshcore/companion meshcore/room meshcore/observer meshcore/modem; do
+		mosquitto_pub -r -t "state/$a/online" -m 0 2>/dev/null
+	done
 	echo "OK"
 }
 
 status() {
 	local a s
+	echo "main switch: $(powered && echo on || echo off)"
 	for a in modem $APPS; do
 		if running "$a"; then s=running; else s=stopped; fi
 		if [ "$a" = modem ]; then echo "modem: $s"; else echo "$a: $s ($(enabled "$a" && echo on || echo off) at boot)"; fi
@@ -285,11 +304,19 @@ case "$1" in
 	restart) stop; sleep 1; start "$2" ;;
 	app)
 		case "$2" in repeater|companion|room|observer) ;; *) echo "unknown app: $2"; exit 1 ;; esac
-		if [ "$3" = on ]; then set_enabled "$2" 1; start_app "$2"
+		if [ "$3" = on ]; then
+			set_enabled "$2" 1
+			# Switching an app on while MeshCore is off turns MeshCore back on.
+			if powered; then start_app "$2"; else set_enabled power 1; start; fi
 		elif [ "$3" = off ]; then set_enabled "$2" 0; stop_app "$2"
 		else echo "Usage: $0 app NAME on|off"; exit 1; fi
 		;;
+	power)
+		if [ "$2" = on ]; then set_enabled power 1; start
+		elif [ "$2" = off ]; then set_enabled power 0; stop
+		else echo "Usage: $0 power on|off"; exit 1; fi
+		;;
 	status) status ;;
-	*) echo "Usage: $0 {start|stop|restart} [force] | app NAME on|off | status"; exit 1 ;;
+	*) echo "Usage: $0 {start|stop|restart} [force] | app NAME on|off | power on|off | status"; exit 1 ;;
 esac
 exit $?

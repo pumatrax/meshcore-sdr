@@ -1045,7 +1045,15 @@ function MeshCoreOverviewPage({ d, navigate }) {
     <div className="page">
       <div className="grid-12">
         <Card title="MeshCore apps" className="span-12" pad={false}
-          sub="Each app is a MeshCore node of its own (own identity and name). Switch on any of them: they share the radio through the modem service.">
+          sub="Each app is a MeshCore node of its own (own identity and name). Switch on any of them: they share the radio through the modem service."
+          right={<div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            <button className="btn ghost" disabled={all.power === "off"} title="Stop and start the modem and every app that is on (about 10 s off air)"
+              onClick={() => d.publish("meshcore/power", "restart")}><Icon name="refresh" size={16} />Restart MeshCore</button>
+            <span className="dim">All of MeshCore</span>
+            <Toggle on={all.power !== "off"} onChange={(v) => d.publish("meshcore/power", v ? "on" : "off")} labels={["Off", "On"]} />
+          </div>}>
+          {all.power === "off" && <p className="dim" style={{ margin: "12px 16px 0" }}>MeshCore is switched off (also after a reboot): the radio
+            {" "}is free for the other Tezuka pages. Each app keeps its own switch for when MeshCore is back on; switching one on turns MeshCore on.</p>}
           <table className="ver-table compact">
             <thead><tr><th>App</th><th>Node</th><th>Status</th><th>Packets rx / tx</th><th style={{ textAlign: "right" }}>On (and at boot)</th></tr></thead>
             <tbody>{MC_APPS.map((A) => {
@@ -1122,4 +1130,20 @@ function MeshCoreOverviewPage({ d, navigate }) {
   );
 }
 
-Object.assign(window, { MeshCorePage, MeshCoreRoomPage, MeshCoreCompanionPage, MeshCoreObserverPage, MeshCoreOverviewPage });
+// On Tezuka pages that read or drive the AD9361 through iio_ws_proxy (Radio, IQ Tape, Signal
+// generator): while MeshCore's modem owns the radio they cannot get samples. Offer the main switch.
+function McRadioBusy({ d }) {
+  const mc = d.meshcore || {};
+  if (((mc.modem || {}).online) !== "1") return null;
+  return (
+    <div style={{ margin: "1rem 1rem 0", padding: "12px 16px", borderRadius: 10, border: "1px solid rgba(245,179,1,0.5)",
+      background: "rgba(245,179,1,0.08)", display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
+      <Icon name="network" size={20} />
+      <span style={{ flex: 1, minWidth: 240 }}><b>MeshCore is using the radio.</b> This page cannot receive or transmit while it is on
+        {" "}(the MeshCore modem holds the AD9361 and keeps it on the mesh frequency).</span>
+      <button className="btn primary" onClick={() => d.publish("meshcore/power", "off")}>Switch MeshCore off</button>
+    </div>
+  );
+}
+
+Object.assign(window, { McRadioBusy, MeshCorePage, MeshCoreRoomPage, MeshCoreCompanionPage, MeshCoreObserverPage, MeshCoreOverviewPage });

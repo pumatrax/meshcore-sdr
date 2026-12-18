@@ -48,6 +48,8 @@ public:
 
   // Blocking read of one block; returns false on error. Samples scaled to +-1.0 full scale.
   bool readBlock(std::vector<cf>& out);
+  // Make a new RX buffer, after another program took the RX stream and reads fail.
+  bool reopenRx();
   // Blocking transmit of a complete waveform (amplitude <= 1.0); returns after it has left the DAC.
   // on_wave_end (optional) runs as soon as the last sample of the waveform is out, before the
   // trailing silence and buffer teardown.

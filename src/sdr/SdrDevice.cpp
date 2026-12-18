@@ -240,6 +240,15 @@ bool SdrDevice::setXoCorrection(long long hz) {
   return phy_tx_ && iio_device_attr_write_longlong(phy_tx_, "xo_correction", hz) >= 0;
 }
 
+bool SdrDevice::reopenRx() {
+  if (!rx_dev_) return false;
+  if (rx_buf_) { iio_buffer_destroy(rx_buf_); rx_buf_ = nullptr; }
+  for (iio_channel* c : rx_ch_) iio_channel_enable(c);
+  if (cfg_.kernel_buffers) iio_device_set_kernel_buffers_count(rx_dev_, cfg_.kernel_buffers);
+  rx_buf_ = iio_device_create_buffer(rx_dev_, cfg_.rx_block, false);
+  return rx_buf_ != nullptr;
+}
+
 bool SdrDevice::readBlock(std::vector<cf>& out) {
   if (!rx_buf_) return false;
   ssize_t n = iio_buffer_refill(rx_buf_);

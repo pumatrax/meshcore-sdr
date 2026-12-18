@@ -121,6 +121,7 @@ private:
   float last_rssi_ = 0, last_snr_ = 0;
   float rssi_cal_ = -10.0f;   // rough default; see setRssiCalibration
   int threshold_ = 0;
+  int rx_fail_ = 0;   // consecutive failed RX reads (rx thread)
   bool cad_ = false;
   uint32_t n_recv_ = 0, n_sent_ = 0, n_recv_errors_ = 0;
 };

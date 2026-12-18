@@ -306,11 +306,19 @@ void SDRRadio::rxThread() {
   int nblk = 0;
   while (running_) {
     if (!dev_.readBlock(blk)) {
-      fprintf(stderr, "SDRRadio: RX read failed\n");
+      // Another program (e.g. Tezuka's iio_ws_proxy for the Radio page) can take the RX
+      // stream from under us: after a few failed reads make a new buffer, once a second,
+      // until it works again. The settings guard puts the AD9361 setup back.
+      if (++rx_fail_ == 1 || rx_fail_ % 600 == 0) fprintf(stderr, "SDRRadio: RX read failed (%d)\n", rx_fail_);
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      if (rx_fail_ >= 5 && rx_fail_ % 10 == 5) {
+        bool ok = dev_.reopenRx();
+        if (ok) fprintf(stderr, "SDRRadio: RX buffer re-created after %d failed reads\n", rx_fail_);
+      }
       t_first = 0;
       continue;
     }
+    if (rx_fail_) { fprintf(stderr, "SDRRadio: RX back after %d failed reads\n", rx_fail_); rx_fail_ = 0; }
     {
       uint64_t now = nowMs();
       if (t_first == 0) { t_first = now; n_samples = 0; lag_prev_min = lag_min = 1e9; nblk = 0; }
