@@ -6,14 +6,16 @@ config BR2_PACKAGE_MESHCORE_SDR
 	select BR2_PACKAGE_LIBAD9361_IIO
 	select BR2_PACKAGE_MOSQUITTO
 	help
-	  MeshCore repeater on the AD9361. Runs the unmodified
-	  MeshCore simple_repeater firmware on Linux, with a software
-	  LoRa modem in place of a LoRa chip.
+	  MeshCore on the AD9361, with a software LoRa modem in place
+	  of a LoRa chip. A modem service owns the radio; MeshCore's
+	  own firmware, compiled unmodified, runs on it as separate
+	  apps, each a node with its own identity: repeater
+	  (simple_repeater), companion (companion_radio, for the
+	  MeshCore phone/desktop app over TCP port 5000), room server
+	  (simple_room_server) and an MQTT observer.
 
-	  Controlled over MQTT by the Tezuka dashboard:
-	  commands on cmd/meshcore/cli, replies on meshcore/reply,
-	  status on meshcore/status. Also a CLI on 127.0.0.1:5010.
-
-	  Start at boot with: fw_setenv meshcore_enabled 1
+	  Switched on and configured from the Tezuka dashboard (menu:
+	  MeshCore Repeater). /etc/init.d/S62meshcore app NAME on|off
+	  does the same from a shell.
 
 	  https://github.com/meshcore-dev/MeshCore

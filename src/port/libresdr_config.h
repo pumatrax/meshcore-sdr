@@ -19,7 +19,9 @@
 #ifndef LORA_TX_POWER
 #define LORA_TX_POWER 7        // dBm; AD9361 tops out around +7 dBm without an external PA
 #endif
-#define ADVERT_NAME "LibreSDR Repeater"
+#ifndef ADVERT_NAME
+#define ADVERT_NAME "LibreSDR Repeater"   // each app's default name (CMake sets the room's)
+#endif
 #define ADVERT_LAT 0.0
 #define ADVERT_LON 0.0
 #define ADMIN_PASSWORD "password"

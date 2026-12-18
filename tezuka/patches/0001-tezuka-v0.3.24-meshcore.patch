@@ -20,7 +20,7 @@ index 221e55e..ac4a2dc 100644
  <script>
  // Append ?v=<timestamp> to every text/babel src so Babel's XHR always
 diff --git a/Dashboard/app.jsx b/Dashboard/app.jsx
-index 01b1cd7..2d72af7 100644
+index 01b1cd7..c3c472f 100644
 --- a/Dashboard/app.jsx
 +++ b/Dashboard/app.jsx
 @@ -15,7 +15,7 @@ const VER = {
@@ -28,7 +28,7 @@ index 01b1cd7..2d72af7 100644
    { group: null, items: [["dashboard", "Dashboard", "dashboard"]] },
    { group: "RF", items: [["spectrum", "Spectrum", "spectrum"], ["radioastro", "Radio Astronomy", "target"], ["classifier", "Signal Classifier", "search"], ["arch", "Architecture", "chip"], ["maiasdr", "Maia SDR", "wave"]] },
 -  { group: "Application", items: [["datv", "DATV Controller", "datv", [["obs", "OBS Encoder", "monitor"]]], ["webtioune", "Webtioune", "play", [["analysis", "Analysis", "analysis"]]], ["transverter", "Transverter", "transverter"], ["iqtape", "IQ Tape", "tape"], ["siggen", "Signal generator", "wave"], ["rftest", "RF Test Frequencies", "rf"], ["radio", "Radio", "headphone"]] },
-+  { group: "Application", items: [["datv", "DATV Controller", "datv", [["obs", "OBS Encoder", "monitor"]]], ["webtioune", "Webtioune", "play", [["analysis", "Analysis", "analysis"]]], ["transverter", "Transverter", "transverter"], ["iqtape", "IQ Tape", "tape"], ["siggen", "Signal generator", "wave"], ["rftest", "RF Test Frequencies", "rf"], ["radio", "Radio", "headphone"], ["meshcore", "MeshCore Repeater", "repeat"]] },
++  { group: "Application", items: [["datv", "DATV Controller", "datv", [["obs", "OBS Encoder", "monitor"]]], ["webtioune", "Webtioune", "play", [["analysis", "Analysis", "analysis"]]], ["transverter", "Transverter", "transverter"], ["iqtape", "IQ Tape", "tape"], ["siggen", "Signal generator", "wave"], ["rftest", "RF Test Frequencies", "rf"], ["radio", "Radio", "headphone"], ["meshcore", "MeshCore Repeater", "repeat", [["mccompanion", "Companion", "user"], ["mcroom", "Room Server", "monitor"], ["mcobserver", "Observer", "analysis"], ["mcmodem", "Radio (modem)", "rf"]]]] },
    { group: "System", items: [["versions", "Versions", "versions"], ["network", "Network", "network"], ["diagnostic", "Diagnostic", "pulse"], ["calibrate", "Calibrate", "target", [["kalibrate", "Kalibrate", "search"]]], ["performance", "Performance", "chip"], ["gpio", "GPIO", "circuit"], ["persistent", "Persistent", "save"], ["gps", "GPS", "mappin"], ["clkref", "Reference Clock", "clock"], ["midi", "MIDI controller", "sliders"], ["reboot", "Reboot", "power"]] },
    { group: "Documentation", items: [["docs", "Documentation", "book"]] },
  ];
@@ -37,15 +37,19 @@ index 01b1cd7..2d72af7 100644
  }
  
 -const TITLES = { dashboard: "Dashboard", spectrum: "Spectrum", radioastro: "Radio Astronomy", classifier: "Signal Classifier", datv: "DATV Controller", obs: "OBS Encoder", webtioune: "Webtioune", rftest: "RF Test Frequencies", maiasdr: "Maia SDR", transverter: "Transverter", iqtape: "IQ Tape", siggen: "Signal generator", radio: "Radio", calibrate: "Calibrate", analysis: "Analysis", arch: "Architecture", versions: "Versions & system", network: "Network", diagnostic: "Diagnostic", kalibrate: "Kalibrate from RF", performance: "Performance", gpio: "GPIO", persistent: "Persistent storage", gps: "GPS", clkref: "Reference Clock", midi: "MIDI controller", reboot: "Reboot", operator: "Operator", docs: "Documentation" };
-+const TITLES = { dashboard: "Dashboard", spectrum: "Spectrum", radioastro: "Radio Astronomy", classifier: "Signal Classifier", datv: "DATV Controller", obs: "OBS Encoder", webtioune: "Webtioune", rftest: "RF Test Frequencies", maiasdr: "Maia SDR", transverter: "Transverter", iqtape: "IQ Tape", siggen: "Signal generator", radio: "Radio", meshcore: "MeshCore Repeater", calibrate: "Calibrate", analysis: "Analysis", arch: "Architecture", versions: "Versions & system", network: "Network", diagnostic: "Diagnostic", kalibrate: "Kalibrate from RF", performance: "Performance", gpio: "GPIO", persistent: "Persistent storage", gps: "GPS", clkref: "Reference Clock", midi: "MIDI controller", reboot: "Reboot", operator: "Operator", docs: "Documentation" };
++const TITLES = { dashboard: "Dashboard", spectrum: "Spectrum", radioastro: "Radio Astronomy", classifier: "Signal Classifier", datv: "DATV Controller", obs: "OBS Encoder", webtioune: "Webtioune", rftest: "RF Test Frequencies", maiasdr: "Maia SDR", transverter: "Transverter", iqtape: "IQ Tape", siggen: "Signal generator", radio: "Radio", meshcore: "MeshCore Repeater", mccompanion: "MeshCore Companion", mcroom: "MeshCore Room Server", mcobserver: "MeshCore Observer", mcmodem: "MeshCore Radio (modem)", calibrate: "Calibrate", analysis: "Analysis", arch: "Architecture", versions: "Versions & system", network: "Network", diagnostic: "Diagnostic", kalibrate: "Kalibrate from RF", performance: "Performance", gpio: "GPIO", persistent: "Persistent storage", gps: "GPS", clkref: "Reference Clock", midi: "MIDI controller", reboot: "Reboot", operator: "Operator", docs: "Documentation" };
  
  function Topbar({ onMenu, route, mqtt, ver }) {
    return (
-@@ -166,6 +166,7 @@ function App() {
+@@ -166,6 +166,11 @@ function App() {
        case "reboot": return <Reboot d={d} ver={ver} />;
        case "operator": return <Operator d={d} operator={op} />;
        case "radio": return <RadioPage d={d} />;
 +      case "meshcore": return <MeshCorePage d={d} />;
++      case "mccompanion": return <MeshCoreCompanionPage d={d} />;
++      case "mcroom": return <MeshCoreRoomPage d={d} />;
++      case "mcobserver": return <MeshCoreObserverPage d={d} />;
++      case "mcmodem": return <MeshCoreModemPage d={d} />;
        case "docs": return <Documentation />;
        default: return <Dashboard d={d} ver={ver} />;
      }
@@ -63,22 +67,26 @@ index 33ba1e2..6520314 100644
  ]
  
 diff --git a/Dashboard/data.jsx b/Dashboard/data.jsx
-index d4eb1f0..83ad52c 100644
+index d4eb1f0..d82dd55 100644
 --- a/Dashboard/data.jsx
 +++ b/Dashboard/data.jsx
-@@ -22,6 +22,23 @@ function applyMqtt(prev, path, raw) {
+@@ -22,6 +22,27 @@ function applyMqtt(prev, path, raw) {
      const pin = path.slice(5);
      return { ...prev, gpio: { ...prev.gpio, [pin]: raw === '1' } };
    }
 +  if (path.startsWith('meshcore/')) {
-+    // MeshCore repeater (package/meshcore-sdr, see meshcore.jsx)
-+    const key = path.slice('meshcore/'.length);
++    // MeshCore (package/meshcore-sdr, see meshcore.jsx): the repeater's topics at the top
++    // (meshcore/status ...), the modem's and the other apps' one level down (meshcore/room/status ...).
++    const parts = path.slice('meshcore/'.length).split('/');
++    const sub = parts.length > 1 && ['modem', 'room', 'observer', 'companion'].includes(parts[0]) ? parts.shift() : null;
++    const key = parts.join('/');
 +    const mc = prev.meshcore || {};
-+    if (key === 'status') { try { return { ...prev, meshcore: { ...mc, status: JSON.parse(raw) } }; } catch { return prev; } }
-+    if (key === 'reply') {
-+      try { return { ...prev, meshcore: { ...mc, replyLog: [...(mc.replyLog || []).slice(-99), JSON.parse(raw)] } }; } catch { return prev; }
-+    }
-+    return { ...prev, meshcore: { ...mc, [key]: raw } };
++    const cur = sub ? (mc[sub] || {}) : mc;
++    let next;
++    if (key === 'status') { try { next = { ...cur, status: JSON.parse(raw) }; } catch { return prev; } }
++    else if (key === 'reply') { try { next = { ...cur, replyLog: [...(cur.replyLog || []).slice(-99), JSON.parse(raw)] }; } catch { return prev; } }
++    else next = { ...cur, [key]: raw };
++    return { ...prev, meshcore: sub ? { ...mc, [sub]: next } : next };
 +  }
 +  if (path.startsWith('system/ltecal/')) {
 +    // LTE calibration (ltecal.jsx)
@@ -90,7 +98,7 @@ index d4eb1f0..83ad52c 100644
    if (path === 'system/env_count') {
      return { ...prev, envCount: parseInt(raw) };
    }
-@@ -191,6 +208,7 @@ function useLiveData(running = true) {
+@@ -191,6 +212,7 @@ function useLiveData(running = true) {
      kalibrateStatus: '', kalibrateChannels: [], kalibrateResultPpm: null, kalibrateResultPpb: null, kalibrateLog: [],
      gpsfix: null, gpsLocator: null,
      vpnEnabled: null, vpnStatus: null,
@@ -182,32 +190,58 @@ index 37e424d..af855ab 100644
  
    // Canvas resize
 diff --git a/board/tezuka/common/overlay_tezuka/root/api_controller.sh b/board/tezuka/common/overlay_tezuka/root/api_controller.sh
-index 1ad84b6..f40e2aa 100755
+index 1ad84b6..e9f6733 100755
 --- a/board/tezuka/common/overlay_tezuka/root/api_controller.sh
 +++ b/board/tezuka/common/overlay_tezuka/root/api_controller.sh
-@@ -328,6 +328,9 @@ dump_data () {
+@@ -328,6 +328,7 @@ dump_data () {
    publish_vpn_status
  
    publish "classifier/enabled" "$([ "$(fw_printenv -n classifier_enabled 2>/dev/null)" = "1" ] && echo on || echo off)"
-+  if [ -x /etc/init.d/S62meshcore ]; then
-+    publish "meshcore/enabled" "$([ "$(fw_printenv -n meshcore_enabled 2>/dev/null)" = "1" ] && echo on || echo off)"
-+  fi
++  mc_publish_states
  
    # Reference clock status. On boards with the vctcxo_lock IP (VCXO_BASE
    # set at startup — see top of file), read real registers per
-@@ -676,6 +679,40 @@ poll_gps () {
+@@ -676,6 +677,68 @@ poll_gps () {
  #  MAIA-HTTPD REST HELPERS
  # ============================================================
  
++# MeshCore apps (package/meshcore-sdr, S62meshcore): which start at boot, from
++# /mnt/jffs2/meshcore-apps.conf. The repeater's switch is meshcore/enabled, the others
++# meshcore/<app>/enabled. meshcore/room/configured: the room server has had its first-start
++# settings (admin password), which the dashboard asks for before it can be switched on.
++MC_APPS="repeater companion room observer"
++mc_topic () { [ "$1" = repeater ] && echo "meshcore/enabled" || echo "meshcore/$1/enabled"; }
++mc_publish_states () {
++  [ -x /etc/init.d/S62meshcore ] || return 0
++  local a v
++  for a in $MC_APPS; do
++    v=$(sed -n "s/^$a=//p" /mnt/jffs2/meshcore-apps.conf 2>/dev/null | tail -n 1)
++    [ -z "$v" ] && [ "$a" = repeater ] && v=$(timeout 3 fw_printenv -n meshcore_enabled 2>/dev/null)
++    publish "$(mc_topic "$a")" "$([ "$v" = "1" ] && echo on || echo off)"
++  done
++  publish "meshcore/room/configured" "$([ -f /mnt/jffs2/meshcore-room/.configured ] && echo yes || echo no)"
++}
++mc_switch () {   # app on|off
++  /etc/init.d/S62meshcore app "$1" "$2" >/dev/null 2>&1
++  publish_force "$(mc_topic "$1")" "$2"
++}
++# First-start settings for the room server, one CLI command per line; the app runs them
++# before its first advert and deletes the file.
++mc_setup () {
++  local dir=/mnt/jffs2/meshcore-room
++  mkdir -p "$dir"
++  ( umask 077; printf '%s\n' "$1" >> "$dir/.setup" )
++}
++
 +# Radio tools that read the AD9361 themselves (kal, ltecal) cannot share it with the
-+# MeshCore repeater: stop it for their run (prints 1 if it was running) and restart it.
++# MeshCore modem: stop MeshCore for their run (prints 1 if it was running) and restart it.
 +mc_pause () {
-+  if pidof meshcore-sdr-repeater >/dev/null 2>&1; then
++  if pidof meshcore-sdr-modem >/dev/null 2>&1; then
 +    /etc/init.d/S62meshcore stop >/dev/null 2>&1; echo 1
 +  fi
 +}
 +mc_resume () {
-+  [ "$1" = "1" ] && /etc/init.d/S62meshcore start force >/dev/null 2>&1
++  [ "$1" = "1" ] && /etc/init.d/S62meshcore start >/dev/null 2>&1
 +}
 +
 +# Save the AD9361 setup (through Maia's API) before a radio tool retunes it, and put it
@@ -236,26 +270,41 @@ index 1ad84b6..f40e2aa 100755
  spectro_fps () {
    (
      local http_code
-@@ -995,6 +1032,18 @@ parse_cmd () {
+@@ -995,6 +1058,33 @@ parse_cmd () {
        fi
        publish_vpn_status &
      ;;
 +    meshcore/enabled)
-+      # MeshCore repeater (package/meshcore-sdr). "force": start without waiting for
-+      # the backgrounded fw_setenv to land.
-+      if [ "$val" = "on" ]; then
-+        fw_setenv meshcore_enabled "1" 2>/dev/null &
-+        /etc/init.d/S62meshcore start force
-+      else
-+        fw_setenv meshcore_enabled "0" 2>/dev/null &
-+        /etc/init.d/S62meshcore stop
++      # MeshCore repeater (package/meshcore-sdr): on/off now and at boot.
++      [ "$val" = "on" ] || val=off
++      mc_switch repeater "$val"
++    ;;
++    meshcore/companion/enabled|meshcore/room/enabled|meshcore/observer/enabled)
++      [ "$val" = "on" ] || val=off
++      local app=${cmd#meshcore/}; app=${app%/enabled}
++      # The room server starts only once it has an admin password of its own.
++      if [ "$app" = room ] && [ "$val" = on ] && [ ! -f /mnt/jffs2/meshcore-room/.configured ]; then
++        publish_force "meshcore/room/enabled" "off"; return
 +      fi
-+      publish_force "meshcore/enabled" "$val"
++      mc_switch "$app" "$val"
++    ;;
++    meshcore/room/setup_name)
++      [ -n "$val" ] && mc_setup "set name $val"
++    ;;
++    meshcore/room/setup_guest)
++      [ -n "$val" ] && mc_setup "set guest.password $val"
++    ;;
++    meshcore/room/setup_password)
++      # Required, and sent last: it marks the room server ready to switch on.
++      [ -n "$val" ] || return
++      mc_setup "password $val"
++      touch /mnt/jffs2/meshcore-room/.configured
++      publish_force "meshcore/room/configured" "yes"
 +    ;;
      classifier/enabled)
        if [ "$val" = "on" ]; then
          fw_setenv classifier_enabled "1" 2>/dev/null &
-@@ -1117,12 +1166,73 @@ parse_cmd () {
+@@ -1117,12 +1207,73 @@ parse_cmd () {
          /usr/bin/mosquitto_pub -r -i "tezuka_env" \
            -t "state/system/env/$param" -m "${result#*=}" ) &
      ;;
@@ -308,9 +357,9 @@ index 1ad84b6..f40e2aa 100755
 +        done
 +        publish_force "system/xo_correction" "$(read_file "${folder}xo_correction")"
 +        publish_force "main/freq_correction" "$(read_file "${folder}xo_correction")"
-+        # A running repeater tuned with the old reference: restart it.
-+        if pidof meshcore-sdr-repeater >/dev/null 2>&1; then
-+          /etc/init.d/S62meshcore stop >/dev/null 2>&1; /etc/init.d/S62meshcore start force >/dev/null 2>&1
++        # A running MeshCore modem tuned with the old reference: restart it.
++        if pidof meshcore-sdr-modem >/dev/null 2>&1; then
++          /etc/init.d/S62meshcore stop >/dev/null 2>&1; /etc/init.d/S62meshcore start >/dev/null 2>&1
 +        fi
 +      ) &
 +    ;;
@@ -329,7 +378,7 @@ index 1ad84b6..f40e2aa 100755
          echo "$XO_BASE" > "${folder}xo_correction" 2>/dev/null
          cur_gain=$(awk '{print int($1)}' "${folder}in_voltage0_hardwaregain" 2>/dev/null)
          json="["; first=1
-@@ -1133,14 +1243,18 @@ parse_cmd () {
+@@ -1133,14 +1284,18 @@ parse_cmd () {
              json+="{\"chan\":${BASH_REMATCH[1]},\"freq\":${BASH_REMATCH[2]},\"power\":${BASH_REMATCH[3]}}"
              first=0
            fi
@@ -350,7 +399,7 @@ index 1ad84b6..f40e2aa 100755
        ) &
      ;;
      system/kalibrate/run)
-@@ -1149,6 +1263,7 @@ parse_cmd () {
+@@ -1149,6 +1304,7 @@ parse_cmd () {
          kpub()  { /usr/bin/mosquitto_pub    -i "$KID" -t "state/system/kalibrate/$1" -m "$2"; }
          kpub_r(){ /usr/bin/mosquitto_pub -r -i "$KID" -t "state/system/kalibrate/$1" -m "$2"; }
          kpub_r "status" "calibrating"
@@ -358,7 +407,7 @@ index 1ad84b6..f40e2aa 100755
          echo "$XO_BASE" > "${folder}xo_correction" 2>/dev/null
          cur_gain=$(awk '{print int($1)}' "${folder}in_voltage0_hardwaregain" 2>/dev/null)
          ppm=""; ppb=""
-@@ -1158,7 +1273,7 @@ parse_cmd () {
+@@ -1158,7 +1314,7 @@ parse_cmd () {
              ppm="${BASH_REMATCH[1]}"
              ppb="${BASH_REMATCH[2]}"
            fi
@@ -367,7 +416,7 @@ index 1ad84b6..f40e2aa 100755
          if [ -n "$ppm" ]; then
            new_xo=$(awk "BEGIN{printf \"%d\", $XO_BASE + $XO_BASE * $ppm / 1000000}")
            echo "$new_xo" > "${folder}xo_correction" 2>/dev/null
-@@ -1168,9 +1283,12 @@ parse_cmd () {
+@@ -1168,9 +1324,12 @@ parse_cmd () {
            kpub_r "result_ppm" "$ppm"
            kpub_r "result_ppb" "$ppb"
            kpub_r "status" "done"

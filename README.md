@@ -2,11 +2,11 @@
 
 # 📡 MeshCore SDR
 
-### A full MeshCore repeater on the LibreSDR, with no LoRa chip
+### MeshCore on the LibreSDR, with no LoRa chip: repeater, companion, room server and observer on one radio
 
 **Unmodified [MeshCore](https://github.com/meshcore-dev/MeshCore) firmware · software LoRa modem on the AD9361 · built into [Tezuka](https://github.com/F5OEO/tezuka_fw) with its own dashboard page**
 
-[![MeshCore](https://img.shields.io/badge/MeshCore-simple__repeater-2ea44f?style=for-the-badge)](https://github.com/meshcore-dev/MeshCore)
+[![MeshCore](https://img.shields.io/badge/MeshCore-repeater%20%C2%B7%20companion%20%C2%B7%20room-2ea44f?style=for-the-badge)](https://github.com/meshcore-dev/MeshCore)
 [![Tezuka](https://img.shields.io/badge/Tezuka-v0.3.24-f5b301?style=for-the-badge)](https://github.com/F5OEO/tezuka_fw)
 [![Hardware](https://img.shields.io/badge/LibreSDR-Zynq--7020%20%2B%20AD936x-5bb1f5?style=for-the-badge)](https://github.com/hz12opensource/libresdr)
 [![License](https://img.shields.io/badge/license-MIT-c68bff?style=for-the-badge)](LICENSE)
@@ -28,11 +28,22 @@
 
 ## ✨ What it is
 
-A LibreSDR (Zynq-7020 + AD9361) running as a **real MeshCore repeater**. Your phone and nodes see it just like any other repeater: it relays floods, answers admin logins from the MeshCore app, adverts itself and tracks neighbours.
+A LibreSDR (Zynq-7020 + AD9361) running **real MeshCore nodes**. Your phone and other nodes see them just like any other MeshCore hardware: the repeater relays floods, answers admin logins from the MeshCore app, adverts itself and tracks neighbours.
 
-There is no LoRa chip. The AD9361 samples the band, and a **software LoRa modem** (chirps, Gray mapping, interleaving, Hamming FEC, whitening, CRC) runs on the Zynq's ARM cores. **MeshCore's own `simple_repeater` code is compiled unmodified on Linux.** A thin port layer stands in for the Arduino board and the RadioLib chip.
+There is no LoRa chip. The AD9361 samples the band, and a **software LoRa modem** (chirps, Gray mapping, interleaving, Hamming FEC, whitening, CRC) runs on the Zynq's ARM cores. **MeshCore's own firmware is compiled unmodified on Linux.** A thin port layer stands in for the Arduino board and the RadioLib chip.
 
-It ships as a package for **F5OEO's Tezuka firmware**, so the rest of the SDR keeps working, and you get a **MeshCore Repeater page right in the Tezuka dashboard**.
+One **modem service** owns the radio and speaks MeshCore's own [KISS modem protocol](https://github.com/meshcore-dev/MeshCore/blob/main/docs/kiss_modem_protocol.md). Up to four **MeshCore apps** run on it at once, each a node of its own with its own identity and name, switched on and configured independently:
+
+| App | MeshCore code | What it does |
+|---|---|---|
+| 🔁 **Repeater** | `examples/simple_repeater` | Relays the mesh, admin from the MeshCore app |
+| 📱 **Companion** | `examples/companion_radio` | Your own chat node: the MeshCore phone/desktop app connects over the network (TCP port 5000), like a WiFi companion |
+| 💬 **Room server** | `examples/simple_room_server` | A bulletin board people log in to from the app |
+| 🌍 **Observer** | MQTT uplink | Reports every packet heard to the LetsMesh / MeshCore Canada analyzers; never transmits |
+
+When one app transmits, the others hear the packet as a nearby second radio would, so the apps see each other on the mesh.
+
+It ships as a package for **F5OEO's Tezuka firmware**, so the rest of the SDR keeps working, and each app gets **its own page in the Tezuka dashboard** (menu: MeshCore Repeater, with Companion, Room Server, Observer and Radio below it).
 
 | | |
 |---|---|
@@ -42,9 +53,9 @@ It ships as a package for **F5OEO's Tezuka firmware**, so the rest of the SDR ke
 | 🗺️ **Map & heard nodes** | Every advert the repeater hears (signature-checked) goes into a node list that survives restarts: names, type, hops, SNR/RSSI, and an OpenStreetMap map (drag, wheel and double-click zoom) with neighbour links. As in MeshCore's `BaseChatMesh`, only the first copy of each advert counts, so a relayed duplicate never overwrites the direct one, and zero-hop adverts show as heard directly. Neighbours get their names and are re-discovered automatically after a restart. |
 | 📶 **Receiver health** | Automatic gain (AD9361 slow-attack AGC) by default, or a fixed gain, saved across restarts. A live log of the last 40 receptions shows CRC failures and **ADC overload** per packet, so you can tell a bad link from a receiver that is too hot. |
 | 🎯 **LTE frequency calibration** | Calibrates the AD9361's reference oscillator against LTE base stations (±0.05 ppm, GPS-locked) in about 15 s, from Tezuka's Calibrate page. Works in North America, where GSM-based Kalibrate has nothing to lock to. |
-| 🌍 **Internet reporting (observer)** | Built-in MQTT uplink in the community observer format (`meshcore/{IATA}/{PUBKEY}/packets`, signed-token login), so it feeds the **LetsMesh** and **MeshCore Canada** analyzers while it keeps repeating. |
+| 🌍 **Internet reporting (observer)** | MQTT uplink in the community observer format (`meshcore/{IATA}/{PUBKEY}/packets`, signed-token login), so it feeds the **LetsMesh** and **MeshCore Canada** analyzers while the repeater keeps repeating. |
 | 🔋 **Mains powered** | Reports a fixed "full" battery to the mesh (configurable), so apps don't flag it as dying. |
-| 🛡️ **Settings guard** | If another app retunes the AD9361, the repeater restores its LO, rates, gain and ports within seconds. When you turn it off, Maia SDR gets its own settings and frame rate back. |
+| 🛡️ **Settings guard** | If another Tezuka page retunes the AD9361, the modem restores its LO, rates, gain and ports within seconds. When the last MeshCore app is turned off, Maia SDR gets its own settings and frame rate back. |
 | 💾 **Risk-free install** | Boots from the SD card like stock Tezuka; your flash is untouched. |
 
 ## 🖼️ Screenshots
@@ -92,24 +103,27 @@ flowchart LR
   end
   subgraph LIBRE["LibreSDR · Tezuka firmware"]
     direction LR
-    AD[AD9361<br/>RX1 / TX1] <-->|IIO, 1 MSPS| MOD[Software LoRa modem<br/>chirp DSP + codec]
-    MOD <--> RAD[SDRRadio<br/>mesh::Radio]
-    RAD <--> MC[MeshCore<br/>simple_repeater<br/><i>unmodified</i>]
-    MC <--> CTL[Control channel<br/>CLI · status JSON]
-    RAD -->|every packet| OBS[Observer<br/>MQTT uplink]
-    CTL <--> MQ[(Tezuka<br/>mosquitto)]
-    MQ <--> UI[Dashboard page]
+    AD[AD9361<br/>RX1 / TX1] <-->|IIO, 1 MSPS| MOD[Modem service<br/>software LoRa<br/>chirp DSP + codec]
+    MOD <-->|KISS, TCP 5020| REP[Repeater<br/>simple_repeater]
+    MOD <-->|KISS| COMP[Companion<br/>companion_radio]
+    MOD <-->|KISS| ROOM[Room server<br/>simple_room_server]
+    MOD -->|KISS| OBS[Observer<br/>MQTT uplink]
+    REP & ROOM & COMP & MOD <--> MQ[(Tezuka<br/>mosquitto)]
+    MQ <--> UI[Dashboard pages]
   end
   N1 <-. LoRa .-> AD
+  PH([📱 MeshCore app]) <-->|TCP 5000| COMP
   OBS -->|WSS 443, Ed25519 token| AN[(LetsMesh / MeshCore<br/>analyzers)]
 ```
 
 * **`src/dsp`** contains the LoRa PHY: modulator, and a receiver that syncs on the preamble, estimates CFO and timing, decodes the header and payload, and estimates SNR and RSSI. It's verified on air against real MeshCore nodes, and in loopback across the full BW × SF × CR matrix.
-* **`src/radio`** is `SDRRadio`, a `mesh::Radio` implementation. It picks the sample rate per bandwidth (exactly 4 samples per chip, decimated by an integer), with an IF offset away from DC. It scores packets the same way MeshCore's `RadioLibWrapper` does, and estimates airtime.
+* **`src/radio`** is `SDRRadio`, a `mesh::Radio` implementation. It picks the sample rate per bandwidth (exactly 4 samples per chip, decimated by an integer), with an IF offset away from DC. It scores packets the same way MeshCore's `RadioLibWrapper` does, and estimates airtime. `KissRadio` is the `mesh::Radio` the apps use: a host of MeshCore's KISS modem protocol (one packet in flight, TxDone, RxMeta, channel busy), connected to the modem service.
+* **`src/modem`** is the modem service: `SDRRadio` behind MeshCore's KISS modem protocol on `127.0.0.1:5020`, for several apps at once. Received packets go to every app; transmissions take turns, and an app sees the channel as busy while another app's packet is waiting or on air.
+* **`src/app`** holds the processes around MeshCore's examples: repeater and room server (CLI and dashboard control), companion (the companion protocol over TCP through MeshCore's own Ethernet interface) and the observer.
 * **`src/sdr`** handles AD9361 setup over libiio. It uses `libad9361` to load the FIR the chip needs below 2.08 MSPS.
 * **`src/port`** contains the Arduino/board shims that let MeshCore's code build and run as a Linux process. MeshCore's `reboot` command restarts the service.
 * **`src/control`** has the local CLI (TCP `127.0.0.1:5010`), the MQTT control channel for the dashboard, and the **observer** uplink.
-* **`tezuka/`** holds the Buildroot package, the dashboard page and a small patch for Tezuka (menu entry, start-at-boot switch, MQTT client WebSockets).
+* **`tezuka/`** holds the Buildroot package, the init script (`S62meshcore`: the modem plus the apps that are switched on), the dashboard pages and a small patch for Tezuka (menu entries, on/off switches, MQTT client WebSockets).
 
 ## 🚀 Quick start
 
@@ -118,8 +132,11 @@ flowchart LR
 1. Download `tezuka-libre-*-meshcore.zip` from the [Releases](../../releases).
 2. Format an SD card as **FAT32** and copy everything in **`sdimg/`** to its root.
 3. Put the card in the LibreSDR, set it to boot from **SD**, and power it on.
-4. Open **http://&lt;libresdr-ip&gt;/** and go to **Application → MeshCore Repeater**. Flip **On at boot**.
-5. **Change the admin password** (Access card), then pick your region preset.
+4. Open **http://&lt;libresdr-ip&gt;/** and go to **Application → MeshCore Repeater**. Switch it **On**, and pick your region preset in the Radio card.
+5. **Change the admin password** (Access card).
+6. Optional: switch on the **Companion** (then connect the MeshCore app by TCP to the LibreSDR's address, port 5000), the **Room Server** (it asks for its admin password before it first starts) or the **Observer**, from their pages under MeshCore Repeater.
+
+Updating from v0.1.x: the repeater keeps its identity, settings and start-at-boot choice. Internet reporting is now the Observer app, with its own key: switch it on from its page (it starts from the repeater's earlier reporting settings).
 
 > [!IMPORTANT]
 > The default MeshCore admin password is `password`. Tezuka's MQTT/dashboard is unauthenticated on your LAN by design, so keep the device on a network you trust.
@@ -146,22 +163,25 @@ sudo apt install libiio-dev libad9361-dev libmosquitto-dev cmake g++
 git clone https://github.com/meshcore-dev/MeshCore third_party/MeshCore
 git -C third_party/MeshCore checkout 0ec908371c9e     # version the package is pinned to
 git clone https://github.com/rweather/arduinolibs third_party/Crypto-src
+git clone https://github.com/densaugeo/base64_arduino third_party/base64/src-1.4.0   # for the companion
 cmake -B build && cmake --build build -j
-./build/meshcore-sdr-repeater -u ip:<libresdr-ip> -d ./meshcore-data
+./build/meshcore-sdr-modem -u ip:<libresdr-ip> -d ./modem-data &        # owns the radio
+./build/meshcore-sdr-repeater -d ./repeater-data                       # apps connect to 127.0.0.1:5020
+./build/meshcore-sdr-companion -d ./companion-data                     # MeshCore app: TCP port 5000
 ```
 
-`meshcore-sdr-repeater --help` lists the options: RX gain or AGC, RSSI calibration, sample rate and IF override, CLI port, MQTT broker, and battery mV.
+Every program takes `--help`. `meshcore-sdr-repeater-direct -u ip:<libresdr-ip>` is the single repeater that drives the radio itself (no modem service).
 
 ## 🌍 Internet reporting (observer)
 
-Normal MeshCore hardware has to choose between being a repeater or an observer. **This does both at once.** Every packet the radio hears or sends is published once:
+Normal MeshCore hardware has to choose between being a repeater or an observer. Here the **Observer** is an app of its own next to the repeater, with its own identity and name, so you can run both at once. Every packet the radio hears is published once:
 
 | Topic | Content |
 |---|---|
 | `meshcore/{IATA}/{PUBKEY}/packets` | `origin`, `origin_id`, `timestamp`, `direction`, `packet_type`, `route`, `len`, `payload_len`, `raw` hex, `SNR`, `RSSI`, `score`, `duration`, MeshCore packet `hash` |
 | `meshcore/{IATA}/{PUBKEY}/status` | online/offline (with last will), radio, firmware, uptime, noise floor, counters (every 5 min) |
 
-Login uses the analyzers' token scheme: username `v1_<PUBKEY>`, and a JWT-style token **signed by the repeater's own MeshCore Ed25519 identity**, so no separate key is needed. Presets are included for LetsMesh US and MeshCore Canada, and any MQTT broker works (TCP or WebSockets, TLS optional). The observer waits for NTP before connecting, because tokens and TLS need the right time.
+Login uses the analyzers' token scheme: username `v1_<PUBKEY>`, and a JWT-style token **signed by the observer's own MeshCore Ed25519 identity**. Presets are included for LetsMesh US and MeshCore Canada, and any MQTT broker works (TCP or WebSockets, TLS optional). The observer waits for NTP before connecting, because tokens and TLS need the right time.
 
 Payload format follows [Cisien/meshcoretomqtt](https://github.com/Cisien/meshcoretomqtt) and [agessaman/meshcore-packet-capture](https://github.com/agessaman/meshcore-packet-capture).
 
@@ -176,6 +196,9 @@ Payload format follows [Cisien/meshcoretomqtt](https://github.com/Cisien/meshcor
 | 🟡 SF5 / SF6 | Implemented from Semtech's time-on-air framing; **not yet verified against a real radio** |
 | ✅ Busy-channel reception | Packets from nodes talking through the repeater decode cleanly while it relays (the RX stream no longer loses samples while a reply is being built); live `rx_gaps` counter |
 | ✅ LTE calibration | 4 cells in 12–20 s on bands 12/13/14; cells agree within 0.003 ppm; after Apply the error reads 0.008 ppm |
+| ✅ Shared modem | Repeater on the modem service: 20-minute soak on air, 16 transmissions, 0 failures, 0 RX sample gaps; TxDone well inside MeshCore's send timeout (streamed TX, first samples on air after 12 ms) |
+| ✅ Room server, observer | Run next to the repeater on the modem, each with its own identity; they hear the repeater's packets as a second radio would |
+| 🟡 Companion | Companion protocol checked over TCP (device info, self info, contacts saved and reloaded); not yet tried with the MeshCore phone app |
 | 🟡 RSSI calibration | Approximate; noise floor reads low |
 | ℹ️ TX power | About +7 dBm max from the AD9361 (no PA on the LibreSDR) |
 
@@ -186,7 +209,7 @@ Payload format follows [Cisien/meshcoretomqtt](https://github.com/Cisien/meshcor
 
 * **[MeshCore](https://github.com/meshcore-dev/MeshCore)** by the MeshCore developers (MIT). The repeater *is* their code.
 * **[Tezuka](https://github.com/F5OEO/tezuka_fw)** by **F5OEO / Evariste** (GPL-3.0). The firmware, dashboard and SD-boot setup this builds on. Consider [sponsoring](https://github.com/sponsors/F5OEO).
-* **[arduinolibs Crypto](https://github.com/rweather/arduinolibs)** by Rhys Weatherley (MIT), as used by MeshCore.
+* **[arduinolibs Crypto](https://github.com/rweather/arduinolibs)** by Rhys Weatherley (MIT), and **[base64_arduino](https://github.com/densaugeo/base64_arduino)** by densaugeo (MIT), as used by MeshCore.
 * **Analog Devices** [libiio](https://github.com/analogdevicesinc/libiio) / [libad9361-iio](https://github.com/analogdevicesinc/libad9361-iio).
 * **[hz12opensource/libresdr](https://github.com/hz12opensource/libresdr)** for the LibreSDR hardware support.
 * The MeshCore community observer tools, for the MQTT format.

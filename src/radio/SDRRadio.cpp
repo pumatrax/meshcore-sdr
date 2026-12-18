@@ -202,6 +202,9 @@ float SDRRadio::packetScore(float snr, int packet_len) {
 }
 
 bool SDRRadio::isReceiving() {
+  // Still finishing the last transmission (silence tail, buffer teardown): busy, so MeshCore's
+  // listen-before-talk waits instead of having startSendRaw() refuse (which drops the packet).
+  if (tx_busy_.load()) return true;
   {
     std::lock_guard<std::mutex> lk(modem_mu_);
     if (rx_ && rx_->busy()) return true;
@@ -212,14 +215,14 @@ bool SDRRadio::isReceiving() {
 
 bool SDRRadio::startSendRaw(const uint8_t* bytes, int len) {
   if (tx_busy_.load()) return false;
-  std::vector<sdr::cf> w;
+  std::unique_ptr<lora::ModStream> st;
   {
     std::lock_guard<std::mutex> lk(mod_mu_);
-    w = mod_->modulate(bytes, len);
+    st.reset(new lora::ModStream(mod_->stream(bytes, len)));   // just the symbols: samples come as it streams
   }
   {
     std::lock_guard<std::mutex> lk(tx_mu_);
-    tx_wave_ = std::move(w);
+    tx_stream_ = std::move(st);
     tx_pending_ = true;
     tx_done_ = false;
     tx_busy_ = true;
@@ -241,8 +244,15 @@ bool SDRRadio::isSendComplete() {
 void SDRRadio::onSendFinished() {}
 
 void SDRRadio::txThread() {
+  // Real-time too (below RX): the DAC must be fed faster than it plays.
+  {
+    sched_param sp{};
+    sp.sched_priority = 15;
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
+      fprintf(stderr, "SDRRadio: no real-time priority for TX (not root?)\n");
+  }
   while (running_) {
-    std::vector<sdr::cf> w;
+    std::unique_ptr<lora::ModStream> st;
     {
       std::unique_lock<std::mutex> lk(tx_mu_);
       // While idle, check every few seconds that nothing else retuned the AD9361
@@ -254,20 +264,26 @@ void SDRRadio::txThread() {
         continue;
       }
       if (!running_) break;
-      w = std::move(tx_wave_);
+      st = std::move(tx_stream_);
       tx_pending_ = false;
     }
+    if (!st) { tx_busy_ = false; tx_done_ = true; continue; }
     // blank the receiver for the whole transmission: FDD front end hears our own signal
-    uint64_t dur = (uint64_t)(w.size() * 1000.0 / dev_.config().sample_rate);
+    uint64_t dur = (uint64_t)(st->totalSamples() * 1000.0 / dev_.config().sample_rate);
     rx_guard_until_ms_ = nowMs() + dur + 400;
     auto t0 = nowMs();
-    bool ok = dev_.transmit(w);
+    // Done for MeshCore when the frame has left (as a LoRa chip's TX-done): the tail of
+    // transmit() is silence and teardown. tx_busy_ stays set until then, so no new frame starts
+    // and the receiver stays blanked.
+    bool signalled = false;
+    bool ok = dev_.transmitStream([&](sdr::cf* d, size_t m) { return st->read(d, m); },
+                                  [&] { signalled = true; tx_done_ = true; });
     tx_airtime_ms_ += (uint32_t)dur;
     rx_guard_until_ms_ = nowMs() + 30;
     if (!ok) fprintf(stderr, "SDRRadio: transmit failed\n");
     (void)t0;
     tx_busy_ = false;
-    tx_done_ = true;
+    if (!signalled) tx_done_ = true;
   }
 }
 

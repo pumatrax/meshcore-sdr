@@ -11,6 +11,7 @@
 #pragma once
 #include "fft.h"
 #include "lora_codec.h"
+#include <complex>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -31,11 +32,31 @@ struct RxPacket {
   std::vector<cf> iq;     // the packet at 4 samples/chip, only when Receiver::setCapture(true)
 };
 
+// One frame's waveform, generated in pieces (for streaming it to the DAC as it is made).
+class ModStream {
+public:
+  ModStream(const Params& p, double fs, double f_off, const uint8_t* payload, int len);
+  size_t totalSamples() const { return total_; }
+  // Next samples (unit amplitude); returns how many were written, 0 at the end of the frame.
+  size_t read(cf* out, size_t max);
+private:
+  struct Sym { int v; bool down; double chips; };
+  Params p_;
+  double fs_, foff_, spc_ = 1;
+  std::vector<Sym> syms_;
+  size_t total_ = 0;
+  size_t sym_ = 0, sample_idx_ = 0;
+  double chip_pos_ = 0, prev_u_ = 0;
+  bool fresh_ = true;
+  std::complex<double> z_{1.0, 0.0}, step_, rot_;
+};
+
 class Modulator {
 public:
   Modulator(const Params& p, double fs, double f_off);
   // Returns complex baseband (unit amplitude) for a full frame.
   std::vector<cf> modulate(const uint8_t* payload, int len);
+  ModStream stream(const uint8_t* payload, int len) const { return ModStream(p_, fs_, foff_, payload, len); }
   double frameSeconds(int len) const;
 private:
   Params p_;

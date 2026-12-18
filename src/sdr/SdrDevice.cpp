@@ -4,6 +4,7 @@
 #include <ad9361.h>
 #endif
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -252,30 +253,94 @@ bool SdrDevice::readBlock(std::vector<cf>& out) {
   return true;
 }
 
-bool SdrDevice::transmit(const std::vector<cf>& wave) {
+bool SdrDevice::transmit(const std::vector<cf>& wave, const std::function<void()>& on_wave_end) {
   // pad with silence so the end of the frame has left the DAC before the buffer is torn down
   const size_t pad = (size_t)(cfg_.sample_rate * 0.03);
   const size_t n = wave.size() + pad;
+  static const bool dbg = getenv("MODEM_DEBUG") != nullptr;
+  auto tA = std::chrono::steady_clock::now();
   iio_buffer* b = iio_device_create_buffer(tx_dev_, n, false);
+  auto tB = std::chrono::steady_clock::now();
   if (!b) return false;
   int16_t* p = (int16_t*)iio_buffer_start(b);
   const float k = 0.7f * 32767.0f;   // DAC takes 16-bit samples (12 MSBs used); keep ~3 dB headroom
-  for (size_t i = 0; i < wave.size(); i++) {
-    p[2 * i] = (int16_t)std::lround(wave[i].real() * k);
-    p[2 * i + 1] = (int16_t)std::lround(wave[i].imag() * k);
+  for (size_t i = 0; i < wave.size(); i++) {   // lrintf: hardware rounding, far cheaper than lround
+    p[2 * i] = (int16_t)lrintf(wave[i].real() * k);
+    p[2 * i + 1] = (int16_t)lrintf(wave[i].imag() * k);
   }
   memset(p + 2 * wave.size(), 0, pad * 4);
+  auto tC = std::chrono::steady_clock::now();
   txLoPower(true);
   std::this_thread::sleep_for(std::chrono::milliseconds(2));   // LO relock
+  auto tD = std::chrono::steady_clock::now();
   ssize_t r = iio_buffer_push(b);
+  if (dbg) {
+    auto tE = std::chrono::steady_clock::now();
+    auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    fprintf(stderr, "tx: create %.1f ms, fill %.1f ms, LO %.1f ms, push %.1f ms\n", ms(tA, tB), ms(tB, tC), ms(tC, tD), ms(tD, tE));
+  }
   // Push returns once the data is queued to the kernel (after the network upload when
   // remote); the DMA then plays it out in real time. Wait for it to drain.
   auto t0 = std::chrono::steady_clock::now();
+  // The frame itself has left the DAC here (a LoRa chip's TX-done interrupt): tell the caller,
+  // then let the silence pad play out before tearing the buffer down.
+  std::this_thread::sleep_until(t0 + std::chrono::microseconds((long long)(wave.size() * 1e6 / cfg_.sample_rate) + 2000));
+  if (on_wave_end) on_wave_end();
   double secs = (double)n / cfg_.sample_rate;
   std::this_thread::sleep_until(t0 + std::chrono::microseconds((long long)(secs * 1e6) + 5000));
   iio_buffer_destroy(b);
   txLoPower(false);
   return r >= 0;
+}
+
+bool SdrDevice::transmitStream(const std::function<size_t(cf*, size_t)>& gen, const std::function<void()>& on_wave_end) {
+  static const bool dbg = getenv("MODEM_DEBUG") != nullptr;
+  auto tA = std::chrono::steady_clock::now();
+  const double fs = cfg_.sample_rate;
+  const size_t chunk = (size_t)std::max(4096.0, std::round(fs * 0.016));   // ~16 ms per DMA block
+  // Up to 8 blocks queued ahead (~128 ms): the generator runs several times faster than real time,
+  // so the queue stays full and the DAC never runs dry mid-frame.
+  iio_device_set_kernel_buffers_count(tx_dev_, 8);
+  iio_buffer* b = iio_device_create_buffer(tx_dev_, chunk, false);
+  if (!b) return false;
+  std::vector<cf> tmp(chunk);
+  const float k = 0.7f * 32767.0f;   // DAC takes 16-bit samples (12 MSBs used); keep ~3 dB headroom
+  txLoPower(true);
+  std::this_thread::sleep_for(std::chrono::milliseconds(2));   // LO relock
+  size_t frame = 0, pushed = 0;
+  int tail = 2;                      // ~32 ms of silence after the frame before teardown
+  bool ok = true, ended = false, started = false;
+  std::chrono::steady_clock::time_point t0;
+  while (true) {
+    size_t n = ended ? 0 : gen(tmp.data(), chunk);
+    if (n == 0) {
+      ended = true;
+      if (tail-- <= 0) break;
+    }
+    int16_t* p = (int16_t*)iio_buffer_start(b);
+    for (size_t i = 0; i < n; i++) {
+      p[2 * i] = (int16_t)lrintf(tmp[i].real() * k);
+      p[2 * i + 1] = (int16_t)lrintf(tmp[i].imag() * k);
+    }
+    if (n < chunk) memset(p + 2 * n, 0, (chunk - n) * 4);
+    if (iio_buffer_push(b) < 0) { ok = false; break; }
+    if (!started) {
+      started = true;
+      t0 = std::chrono::steady_clock::now();
+      if (dbg) fprintf(stderr, "tx: first block on air after %.1f ms\n", std::chrono::duration<double, std::milli>(t0 - tA).count());
+    }
+    frame += n;
+    pushed += chunk;
+  }
+  if (started) {
+    // The DMA plays blocks back to back from the first push: the frame ends frame/fs later.
+    std::this_thread::sleep_until(t0 + std::chrono::microseconds((long long)(frame * 1e6 / fs) + 2000));
+    if (on_wave_end) on_wave_end();
+    std::this_thread::sleep_until(t0 + std::chrono::microseconds((long long)(pushed * 1e6 / fs) + 5000));
+  }
+  iio_buffer_destroy(b);
+  txLoPower(false);
+  return ok;
 }
 
 float SdrDevice::temperatureC() {

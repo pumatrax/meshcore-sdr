@@ -20,4 +20,7 @@ extern Config g_config;
 // The full status document (also what the "status" command returns).
 std::string statusJson();
 
+// Run one MeshCore CLI command (as the serial console would) and return its reply.
+std::string runCli(const std::string& cmd);
+
 }  // namespace control

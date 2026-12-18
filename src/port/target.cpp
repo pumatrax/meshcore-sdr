@@ -4,7 +4,7 @@
 #include <string>
 
 LinuxBoard board;
-SDRRadio radio_driver;
+RadioDriver radio_driver;
 LinuxRTCClock rtc_clock;
 SensorManager sensors;
 
@@ -27,6 +27,18 @@ public:
   }
 };
 
+#ifdef MESHCORE_SDR_KISS
+std::string g_kiss_host = "127.0.0.1";
+int g_kiss_port = 5020;
+
+bool radio_init() {
+  std::string err;
+  radio_driver.init(g_kiss_host, g_kiss_port, err);   // connects (and reconnects) in the background
+  board.temperature_fn = [] { return radio_driver.temperatureC(); };
+  fprintf(stderr, "radio: shared modem service at %s:%d\n", g_kiss_host.c_str(), g_kiss_port);
+  return true;
+}
+#else
 bool radio_init() {
   std::string err;
   if (!radio_driver.init(g_sdr_config, err)) {
@@ -44,6 +56,7 @@ bool radio_init() {
           g_sdr_config.uri.c_str(), c.sample_rate / 1e6, c.if_offset / 1e3);
   return true;
 }
+#endif
 
 mesh::LocalIdentity radio_new_identity() {
   UrandomRNG rng;

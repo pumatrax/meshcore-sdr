@@ -1,12 +1,16 @@
 #include "fft.h"
 #include <cmath>
-#include <stdexcept>
+#include <cstdio>
+#include <cstdlib>
 #include <utility>
 
 namespace dsp {
 
 FFT::FFT(int n) : n_(n), log2n_(0) {
-  if (n < 2 || (n & (n - 1))) throw std::invalid_argument("FFT size must be a power of two");
+  if (n < 2 || (n & (n - 1))) {   // a programming error: the modem only asks for 2^SF sizes
+    fprintf(stderr, "FFT size %d is not a power of two\n", n);
+    abort();
+  }
   while ((1 << log2n_) < n) log2n_++;
   tw_.resize(n / 2);
   for (int k = 0; k < n / 2; k++) {

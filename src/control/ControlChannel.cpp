@@ -33,6 +33,10 @@
 
 extern MyMesh the_mesh;  // defined in MeshCore's examples/simple_repeater/main.cpp
 
+#ifndef MESHCORE_SDR_ROLE
+#define MESHCORE_SDR_ROLE "repeater"
+#endif
+
 namespace control {
 
 Config g_config;
@@ -206,7 +210,10 @@ void onMessage(mosquitto*, void*, const mosquitto_message* msg) {
 void startMqtt() {
   if (g_config.mqtt_host.empty()) return;
   mosquitto_lib_init();
-  g_mosq = mosquitto_new("meshcore-sdr", true, nullptr);
+  // one client id per app (the broker drops an older connection with the same id)
+  std::string id = "meshcore-sdr-" + g_config.topic;
+  for (auto& ch : id) if (ch == '/') ch = '-';
+  g_mosq = mosquitto_new(id.c_str(), true, nullptr);
   if (!g_mosq) return;
   std::string off = "0";
   mosquitto_will_set(g_mosq, topic("online").c_str(), 1, off.data(), 0, true);
@@ -235,10 +242,15 @@ void deliver(const Command& c, const std::string& reply) {
 // RX gain chosen on the dashboard ("agc" or dB), kept in <data_dir>/sdr.conf across restarts.
 std::string sdrConfPath() { return g_config.data_dir + "/sdr.conf"; }
 
+#ifdef MESHCORE_SDR_KISS
+// The radio is shared: gain and RSSI calibration are set on the modem service (Modem page).
+bool applyGain(const std::string&) { return false; }
+#else
 bool applyGain(const std::string& v) {
   double db = v == "agc" ? -100 : atof(v.c_str());
   return radio_driver.setRxGain(db);
 }
+#endif
 
 void loadSdrConf() {
   std::ifstream f(sdrConfPath());
@@ -265,7 +277,15 @@ bool localCommand(const std::string& cmd, std::string& reply) {
     reply = statusJson();
     return true;
   }
+#ifndef MESHCORE_SDR_KISS   // on the shared modem the observer is an app of its own
   if (observer::command(cmd, reply)) return true;
+#endif
+#ifdef MESHCORE_SDR_KISS
+  if (cmd.rfind("sdr gain ", 0) == 0 || cmd.rfind("sdr cal ", 0) == 0) {
+    reply = "Err - the radio is shared: set RX gain and calibration on the Modem page";
+    return true;
+  }
+#endif
   if (cmd.rfind("sdr gain ", 0) == 0) {   // sdr gain agc | <0..73>  (saved)
     std::string v = cmd.substr(9);
     if (v != "agc") {
@@ -291,11 +311,13 @@ bool localCommand(const std::string& cmd, std::string& reply) {
     reply = "OK";
     return true;
   }
+#ifndef MESHCORE_SDR_KISS
   if (cmd.rfind("sdr cal ", 0) == 0) {
     radio_driver.setRssiCalibration((float)atof(cmd.c_str() + 8));
     reply = "OK";
     return true;
   }
+#endif
   return false;
 }
 
@@ -341,7 +363,7 @@ std::string statusJson() {
 
   char buf[1024];
   snprintf(buf, sizeof buf,
-           "{\"name\":\"%s\",\"pubkey\":\"%s\",\"role\":\"repeater\",\"firmware\":\"%s\",\"build\":\"%s\","
+           "{\"name\":\"%s\",\"pubkey\":\"%s\",\"role\":\"" MESHCORE_SDR_ROLE "\",\"firmware\":\"%s\",\"build\":\"%s\","
            "\"uptime_secs\":%lu,\"clock\":%lu,"
            "\"radio\":{\"freq\":%.4f,\"bw\":%.2f,\"sf\":%d,\"cr\":%d,\"tx_dbm\":%d},"
            "\"repeat\":%s,\"advert_interval_mins\":%d,\"flood_advert_interval_hours\":%d,"
@@ -378,7 +400,9 @@ std::string statusJson() {
            p->guest_password[0] ? "true" : "false");
   out += buf;
   out += "\"owner_info\":\"" + jsonEscape(owner) + "\"},";
+#ifndef MESHCORE_SDR_KISS
   out += "\"observer\":" + observer::describe() + ",";
+#endif
   out += "\"core\":" + jsonOrNull(cli("stats-core")) + ",";
   out += "\"radio_stats\":" + jsonOrNull(cli("stats-radio")) + ",";
   out += "\"packets\":" + jsonOrNull(cli("stats-packets")) + ",";
@@ -397,6 +421,8 @@ std::string statusJson() {
   return out;
 }
 
+std::string runCli(const std::string& cmd) { return cli(cmd.c_str()); }
+
 }  // namespace control
 
 using namespace control;
@@ -404,19 +430,41 @@ using namespace control;
 void ethernet_start_task() {
   startTcp();
   radio_driver.packet_tap = [](bool tx, const uint8_t* raw, int len, float snr, float rssi, float score, uint32_t air) {
+#ifndef MESHCORE_SDR_KISS
     observer::onPacket(tx, raw, len, snr, rssi, score, air);
+#endif
     if (!tx) nodedb::onReceived(raw, len, snr, rssi);
   };
+#ifndef MESHCORE_SDR_KISS
+  {
+    observer::Host h;
+    h.id = &the_mesh.self_id;
+    h.name = [] { return std::string(the_mesh.getNodePrefs()->node_name); };
+    h.radio = [] {
+      NodePrefs* p = the_mesh.getNodePrefs();
+      char b[64];
+      snprintf(b, sizeof b, "%.3f,%.1f,%d,%d", p->freq, p->bw, p->sf, p->cr);
+      return std::string(b);
+    };
+    h.status = [] { return radio_driver.status(); };
+    h.batt_mv = [] { return (unsigned)board.getBattMilliVolts(); };
+    observer::setHost(h);
+  }
   observer::begin(g_config.data_dir);
+#endif
   nodedb::begin(g_config.data_dir);
+#ifndef MESHCORE_SDR_KISS
   loadSdrConf();
+#endif
 #ifdef MESHCORE_SDR_MQTT
   startMqtt();
 #endif
 }
 
 void ethernet_loop_maintain() {
+#ifndef MESHCORE_SDR_KISS
   observer::loop();
+#endif
   nodedb::maintain();
   // MeshCore keeps neighbours in RAM only: ask the repeaters around us once after start-up
   // (the same "discover.neighbors" the dashboard button sends) so the list refills in seconds.

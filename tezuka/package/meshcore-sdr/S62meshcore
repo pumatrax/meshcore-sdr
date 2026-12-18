@@ -1,25 +1,85 @@
 #!/bin/sh
 #
-# MeshCore repeater on the AD9361 (package/meshcore-sdr).
+# MeshCore on the AD9361 (package/meshcore-sdr): one modem service that owns the radio,
+# and MeshCore's apps, each its own node with its own identity, sharing it:
 #
-#   fw_setenv meshcore_enabled 1      start at boot
-#   fw_setenv meshcore_args "-g 40"   extra options (see meshcore-sdr-repeater --help)
+#   repeater    simple_repeater      /mnt/jffs2/meshcore            CLI 5010, MQTT meshcore
+#   companion   companion_radio      /mnt/jffs2/meshcore-companion  MeshCore app on TCP 5000
+#   room        simple_room_server   /mnt/jffs2/meshcore-room       CLI 5040, MQTT meshcore/room
+#   observer    MQTT packet uplink   /mnt/jffs2/meshcore-observer   CLI 5030, MQTT meshcore/observer
 #
-# Identity, settings and contacts live in /mnt/jffs2/meshcore and survive firmware
-# updates. The process is restarted if it exits: MeshCore's "reboot" CLI command
-# exits it on purpose.
+# The modem (/mnt/jffs2/meshcore-modem, KISS on 127.0.0.1:5020, MQTT meshcore/modem) runs
+# while any app is on. Which apps start at boot is kept in /mnt/jffs2/meshcore-apps.conf
+# (the dashboard switches write it):  repeater=1  companion=0  room=0  observer=0
+#
+#   S62meshcore start|stop|restart [force]   all enabled apps ("force": start the repeater
+#                                            even if no app is enabled)
+#   S62meshcore app NAME on|off              switch one app on or off (saved for boot)
+#   S62meshcore status                       which apps are running
+#
+# Each process is restarted if it exits: MeshCore's "reboot" CLI command exits it on purpose.
 
-NAME=meshcore
-DAEMON=/usr/bin/meshcore-sdr-repeater
-DATA=/mnt/jffs2/meshcore
-LOG=/var/log/meshcore.log
-PIDFILE=/var/run/$NAME.pid
+APPS="repeater companion room observer"
+CONF=/mnt/jffs2/meshcore-apps.conf
+MODEM_DATA=/mnt/jffs2/meshcore-modem
 SAVED=/tmp/meshcore-radio-before.json   # AD9361 state (from Maia's API) to hand back on stop
 
-[ -x "$DAEMON" ] || exit 0
+[ -x /usr/bin/meshcore-sdr-modem ] || exit 0
 
+bin_of() {
+	case "$1" in
+		modem) echo /usr/bin/meshcore-sdr-modem ;;
+		repeater) echo /usr/bin/meshcore-sdr-repeater ;;
+		companion) echo /usr/bin/meshcore-sdr-companion ;;
+		room) echo /usr/bin/meshcore-sdr-room ;;
+		observer) echo /usr/bin/meshcore-sdr-observer ;;
+	esac
+}
+data_of() {
+	case "$1" in
+		modem) echo $MODEM_DATA ;;
+		repeater) echo /mnt/jffs2/meshcore ;;
+		*) echo /mnt/jffs2/meshcore-$1 ;;
+	esac
+}
+pid_of() { echo /var/run/meshcore-$1.pid; }
+log_of() { echo /var/log/meshcore-$1.log; }
+
+# ---------------------------------------------------------------- enabled apps
+conf_init() {
+	local r
+	[ -f "$CONF" ] && return
+	# First start of this version: the repeater keeps the start-at-boot setting it had
+	# (U-Boot env meshcore_enabled, read only).
+	r=0
+	[ "$(timeout 3 fw_printenv -n meshcore_enabled 2>/dev/null)" = "1" ] && r=1
+	printf 'repeater=%s\ncompanion=0\nroom=0\nobserver=0\n' "$r" > "$CONF"
+}
+enabled() {
+	conf_init
+	[ "$(sed -n "s/^$1=//p" "$CONF" | tail -n 1)" = "1" ]
+}
+set_enabled() {
+	conf_init
+	grep -v "^$1=" "$CONF" > "$CONF.tmp"
+	echo "$1=$2" >> "$CONF.tmp"
+	mv "$CONF.tmp" "$CONF"
+}
+any_enabled() {
+	local a
+	for a in $APPS; do enabled "$a" && return 0; done
+	return 1
+}
+running() { pidof "$(basename "$(bin_of "$1")")" >/dev/null 2>&1; }
+any_app_running() {
+	local a
+	for a in $APPS; do running "$a" && return 0; done
+	return 1
+}
+
+# ---------------------------------------------------------------- radio hand-over (Maia)
 wait_for_iio() {
-	n=20
+	local n=20
 	while [ $n -gt 0 ]; do
 		grep -qx ad9361-phy /sys/bus/iio/devices/*/name 2>/dev/null && return 0
 		n=$((n - 1))
@@ -29,32 +89,33 @@ wait_for_iio() {
 }
 
 phy_dir() {
+	local d
 	for d in /sys/bus/iio/devices/iio:device*; do
 		[ "$(cat "$d/name" 2>/dev/null)" = ad9361-phy ] && { echo "$d"; return; }
 	done
 }
 
-# Remember how the radio was set up (Maia SDR / Tezuka pages) before the repeater takes it.
+# Remember how the radio was set up (Maia SDR / Tezuka pages) before the modem takes it.
 save_radio() {
+	local d
 	[ -x /usr/bin/maia-httpd ] || return 0
-	pidof meshcore-sdr-repeater >/dev/null && return 0   # already running: keep the first copy
 	curl -s -m 3 http://localhost/api/ad9361 > "$SAVED.tmp" 2>/dev/null && grep -q sampling_frequency "$SAVED.tmp" \
 		&& mv "$SAVED.tmp" "$SAVED" || rm -f "$SAVED.tmp"
 	d=$(phy_dir)
 	[ -n "$d" ] && cat "$d/out_altvoltage1_TX_LO_powerdown" > "$SAVED.txlo" 2>/dev/null
 }
 
-# Give the radio back: the repeater loaded a FIR for its 1 MSPS rate and left its own
+# Give the radio back: the modem loaded a FIR for its 1 MSPS rate and left its own
 # frequency, rate and gain. Restore what Maia had, through Maia's API so it knows the
 # rate, then reset the spectrometer frame rate (Tezuka's Spectrum pages use it).
 restore_radio() {
+	local sr d fps
 	[ -x /usr/bin/maia-httpd ] || return 0
-	# No saved copy (e.g. the repeater was started by hand): start from what is set now.
 	[ -s "$SAVED" ] || curl -s -m 3 http://localhost/api/ad9361 > "$SAVED" 2>/dev/null
 	grep -q sampling_frequency "$SAVED" 2>/dev/null || { rm -f "$SAVED"; return 0; }
 	# Below ~2.08 MSPS the AD9361 only works with a FIR, which Maia does not load. A saved
-	# rate that low is the repeater's own (left by an unclean stop), not Maia's: give Maia
-	# a rate it can run instead, keeping the frequency and gain.
+	# rate that low is the modem's own (left by an unclean stop), not Maia's: give Maia a
+	# rate it can run instead, keeping the frequency and gain.
 	sr=$(sed -n 's/.*"sampling_frequency":\([0-9]*\).*/\1/p' "$SAVED")
 	if [ -z "$sr" ] || [ "$sr" -lt 2083334 ]; then
 		sed -i -e 's/"sampling_frequency":[0-9.]*/"sampling_frequency":2500000/' \
@@ -76,41 +137,142 @@ restore_radio() {
 	rm -f "$SAVED" "$SAVED.txlo"
 }
 
-start() {
-	printf "Starting meshcore: "
-	# Bounded like S61classifier: a slow U-Boot env must not hang boot.
-	if [ "$1" != force ] && [ "$(timeout 3 fw_printenv -n meshcore_enabled 2>/dev/null)" != "1" ]; then
-		echo "disabled"
-		return 0
+# First start of the modem after an update from the single repeater: start from the radio
+# settings the repeater used (its last retained status, and its RX gain).
+modem_import() {
+	local imp st r k v
+	[ -f "$MODEM_DATA/modem.conf" ] && return
+	imp=/tmp/meshcore-modem-import.conf
+	: > "$imp"
+	st=$(timeout 3 mosquitto_sub -t state/meshcore/status -C 1 -W 2 2>/dev/null)
+	r=$(echo "$st" | sed -n 's/.*"radio":{\([^}]*\)}.*/\1/p')
+	if [ -n "$r" ]; then
+		for k in freq bw sf cr; do
+			v=$(echo "$r" | sed -n "s/.*\"$k\":\([-0-9.]*\).*/\1/p")
+			[ -n "$v" ] && echo "$k=$v" >> "$imp"
+		done
+		v=$(echo "$r" | sed -n 's/.*"tx_dbm":\([-0-9]*\).*/\1/p')
+		[ -n "$v" ] && echo "tx_power=$v" >> "$imp"
 	fi
+	grep '^rx_gain=' /mnt/jffs2/meshcore/sdr.conf >> "$imp" 2>/dev/null
+	[ -s "$imp" ] && echo "-i $imp"
+}
+
+# ---------------------------------------------------------------- processes
+spawn() {   # name, extra args
+	local n=$1 b d
+	shift
+	b=$(bin_of "$n"); d=$(data_of "$n")
+	[ -x "$b" ] || return 1
+	mkdir -p "$d"
+	: > "$(log_of "$n")"
+	start-stop-daemon -S -q -b -m -p "$(pid_of "$n")" --exec /bin/sh -- -c \
+		"while :; do $b -d $d $* </dev/null >>$(log_of "$n") 2>&1; sleep 2; done"
+}
+
+kill_one() {
+	local n=$1 b i
+	start-stop-daemon -K -q -p "$(pid_of "$n")" 2>/dev/null
+	rm -f "$(pid_of "$n")"
+	b=$(basename "$(bin_of "$n")")
+	killall -q "$b"
+	i=10
+	while pidof "$b" >/dev/null && [ $i -gt 0 ]; do sleep 0.3; i=$((i - 1)); done
+	killall -q -9 "$b" 2>/dev/null
+}
+
+start_modem() {
+	running modem && return 0
 	if ! wait_for_iio; then
 		echo "FAIL (no ad9361-phy)"
 		return 1
 	fi
-	mkdir -p "$DATA"
 	save_radio
-	ARGS="$(timeout 3 fw_printenv -n meshcore_args 2>/dev/null)"
-	: > "$LOG"
-	start-stop-daemon -S -q -b -m -p "$PIDFILE" --exec /bin/sh -- -c \
-		"while :; do $DAEMON -u local: -d $DATA $ARGS </dev/null >>$LOG 2>&1; sleep 2; done" \
-		&& echo "OK"
+	spawn modem -u local: $(modem_import)
+	# Apps connect to the modem and retry if it is not listening yet: give it a moment.
+	local i=20
+	while [ $i -gt 0 ] && ! netstat -ltn 2>/dev/null | grep -q '127.0.0.1:5020 '; do sleep 0.25; i=$((i - 1)); done
+	return 0
+}
+
+stop_modem() {
+	running modem || [ -f "$(pid_of modem)" ] || return 0
+	kill_one modem
+	restore_radio
+}
+
+start_app() {
+	local n=$1 extra setup
+	running "$n" && return 0
+	start_modem || return 1
+	extra=""
+	case "$n" in
+		repeater|room)
+			# First-start settings from the dashboard (name, passwords): applied before the
+			# node's first advert, then deleted by the app.
+			setup=$(data_of "$n")/.setup
+			[ -s "$setup" ] && extra="-S $setup" ;;
+		observer)
+			# Start from the repeater's internet-reporting settings (not its name).
+			[ -f /mnt/jffs2/meshcore/observer.conf ] && extra="-i /mnt/jffs2/meshcore/observer.conf" ;;
+	esac
+	spawn "$n" $extra
+}
+
+stop_app() {
+	local t
+	kill_one "$1"
+	# The status a stopped app left behind is stale: the dashboard shows it as off.
+	case "$1" in
+		repeater) t=meshcore ;;
+		*) t=meshcore/$1 ;;
+	esac
+	mosquitto_pub -r -t "state/$t/online" -m 0 2>/dev/null
+	any_app_running || stop_modem
+}
+
+start() {
+	local a
+	printf "Starting meshcore: "
+	conf_init
+	if ! any_enabled && [ "$1" != force ]; then
+		echo "disabled"
+		return 0
+	fi
+	[ "$1" = force ] && ! any_enabled && set_enabled repeater 1
+	for a in $APPS; do
+		enabled "$a" && { start_app "$a" || return 1; printf "%s " "$a"; }
+	done
+	echo "OK"
 }
 
 stop() {
+	local a
 	printf "Stopping meshcore: "
-	start-stop-daemon -K -q -p "$PIDFILE"
-	rm -f "$PIDFILE"
-	killall -q meshcore-sdr-repeater
-	n=10
-	while pidof meshcore-sdr-repeater >/dev/null && [ $n -gt 0 ]; do sleep 0.3; n=$((n - 1)); done
-	restore_radio
+	for a in $APPS; do kill_one "$a"; done
+	stop_modem
 	echo "OK"
+}
+
+status() {
+	local a s
+	for a in modem $APPS; do
+		if running "$a"; then s=running; else s=stopped; fi
+		if [ "$a" = modem ]; then echo "modem: $s"; else echo "$a: $s ($(enabled "$a" && echo on || echo off) at boot)"; fi
+	done
 }
 
 case "$1" in
 	start) start "$2" ;;
 	stop) stop ;;
 	restart) stop; sleep 1; start "$2" ;;
-	*) echo "Usage: $0 {start|stop|restart} [force]"; exit 1 ;;
+	app)
+		case "$2" in repeater|companion|room|observer) ;; *) echo "unknown app: $2"; exit 1 ;; esac
+		if [ "$3" = on ]; then set_enabled "$2" 1; start_app "$2"
+		elif [ "$3" = off ]; then set_enabled "$2" 0; stop_app "$2"
+		else echo "Usage: $0 app NAME on|off"; exit 1; fi
+		;;
+	status) status ;;
+	*) echo "Usage: $0 {start|stop|restart} [force] | app NAME on|off | status"; exit 1 ;;
 esac
 exit $?

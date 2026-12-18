@@ -2,8 +2,10 @@
 #include "control/Observer.h"
 
 #include <Arduino.h>
-#include "MyMesh.h"
-#include "target.h"
+#include <MeshCore.h>
+#include <Identity.h>
+#include <Packet.h>
+#include <Utils.h>
 
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -23,11 +25,11 @@
 #include <mosquitto.h>
 #endif
 
-extern MyMesh the_mesh;
-
 namespace observer {
 
 namespace {
+
+Host g_host;
 
 constexpr int kSlots = 3;
 const char* kClientVersion = "meshcore-sdr/" FIRMWARE_VERSION;
@@ -44,6 +46,7 @@ struct Broker {
 
 struct Settings {
   bool enabled = false;
+  std::string name;            // node name reported; empty = the host's
   std::string iata;            // 3-letter airport code, upper case
   std::string owner, email;    // optional token claims (sent only over verified TLS)
   int status_secs = 300;
@@ -66,7 +69,8 @@ std::mutex g_mu;  // guards g_set while (re)configuring
 
 std::string pubkeyHex() {
   char key[2 * PUB_KEY_SIZE + 1];
-  mesh::Utils::toHex(key, the_mesh.self_id.pub_key, PUB_KEY_SIZE);
+  if (!g_host.id) return "";
+  mesh::Utils::toHex(key, g_host.id->pub_key, PUB_KEY_SIZE);
   std::string s = key;
   for (auto& c : s) c = (char)toupper((unsigned char)c);
   return s;
@@ -141,7 +145,7 @@ std::string makeToken(const Broker& b, const std::string& host) {
   claims += ",\"client\":\"" + std::string(kClientVersion) + "\"}";
   std::string signing = b64url(hdr) + "." + b64url(claims);
   uint8_t sig[SIGNATURE_SIZE];
-  the_mesh.self_id.sign(sig, (const uint8_t*)signing.data(), (int)signing.size());
+  g_host.id->sign(sig, (const uint8_t*)signing.data(), (int)signing.size());
   return signing + "." + hexUpper(sig, SIGNATURE_SIZE);
 }
 
@@ -149,26 +153,25 @@ std::string topicFor(const char* leaf) {
   return "meshcore/" + g_set.iata + "/" + pubkeyHex() + "/" + leaf;
 }
 
-std::string radioString() {
-  NodePrefs* p = the_mesh.getNodePrefs();
-  char b[64];
-  snprintf(b, sizeof b, "%.3f,%.1f,%d,%d", p->freq, p->bw, p->sf, p->cr);
-  return b;
+std::string radioString() { return g_host.radio ? g_host.radio() : ""; }
+
+std::string nodeName() {
+  if (!g_set.name.empty()) return g_set.name;
+  return g_host.name ? g_host.name() : "";
 }
 
 std::string statusMessage(bool online, bool with_stats) {
-  NodePrefs* p = the_mesh.getNodePrefs();
   std::string s = "{\"status\":\"" + std::string(online ? "online" : "offline") + "\",\"timestamp\":\"" + isoNow() +
-                  "\",\"origin\":\"" + jsonEscape(p->node_name) + "\",\"origin_id\":\"" + pubkeyHex() +
+                  "\",\"origin\":\"" + jsonEscape(nodeName()) + "\",\"origin_id\":\"" + pubkeyHex() +
                   "\",\"radio\":\"" + radioString() + "\",\"model\":\"LibreSDR (software LoRa)\"," +
                   "\"firmware_version\":\"" FIRMWARE_VERSION "\",\"client_version\":\"" + kClientVersion + "\"";
   if (with_stats) {
-    RadioStatus rs = radio_driver.status();
+    RadioStatus rs = g_host.status ? g_host.status() : RadioStatus();
     char b[320];
     snprintf(b, sizeof b,
              ",\"stats\":{\"battery_mv\":%u,\"uptime_secs\":%lu,\"noise_floor\":%d,\"last_rssi\":%d,\"last_snr\":%.2f,"
              "\"recv\":%u,\"sent\":%u,\"recv_errors\":%u,\"tx_air_secs\":%u}",
-             (unsigned)board.getBattMilliVolts(), millis() / 1000UL, (int)rs.noise_floor_dbm, (int)rs.last_rssi,
+             g_host.batt_mv ? g_host.batt_mv() : 0u, millis() / 1000UL, (int)rs.noise_floor_dbm, (int)rs.last_rssi,
              rs.last_snr, rs.n_recv, rs.n_sent, rs.n_recv_errors, rs.n_tx_airtime_ms / 1000);
     s += b;
   }
@@ -294,6 +297,7 @@ bool parseBool(const std::string& v) { return v == "on" || v == "1" || v == "tru
 
 bool setKey(Settings& s, const std::string& k, const std::string& v) {
   if (k == "enabled") s.enabled = parseBool(v);
+  else if (k == "name") s.name = v.substr(0, 31);
   else if (k == "iata") {
     s.iata.clear();
     for (char c : v) if (isalnum((unsigned char)c)) s.iata += (char)toupper((unsigned char)c);
@@ -333,7 +337,7 @@ bool setKey(Settings& s, const std::string& k, const std::string& v) {
 
 void save() {
   std::ofstream f(g_path + ".tmp", std::ios::trunc);
-  f << "enabled=" << onoff(g_set.enabled) << "\niata=" << g_set.iata << "\nowner=" << g_set.owner
+  f << "enabled=" << onoff(g_set.enabled) << "\nname=" << g_set.name << "\niata=" << g_set.iata << "\nowner=" << g_set.owner
     << "\nemail=" << g_set.email << "\npackets=" << onoff(g_set.packets) << "\nstatus_secs=" << g_set.status_secs << "\n";
   for (int i = 0; i < kSlots; i++) {
     const Broker& b = g_set.b[i];
@@ -361,7 +365,9 @@ void load() {
 }  // namespace
 
 std::string describe() {
-  std::string s = "{\"enabled\":" + std::string(g_set.enabled ? "true" : "false") + ",\"iata\":\"" + jsonEscape(g_set.iata) +
+  std::string s = "{\"enabled\":" + std::string(g_set.enabled ? "true" : "false") + ",\"name\":\"" +
+                  jsonEscape(g_set.name) + "\",\"origin\":\"" + jsonEscape(nodeName()) + "\",\"origin_id\":\"" +
+                  pubkeyHex() + "\",\"iata\":\"" + jsonEscape(g_set.iata) +
                   "\",\"owner\":\"" + jsonEscape(g_set.owner) + "\",\"email\":\"" + jsonEscape(g_set.email) +
                   "\",\"packets\":" + (g_set.packets ? "true" : "false") + ",\"status_secs\":" +
                   std::to_string(g_set.status_secs) + ",\"brokers\":[";
@@ -402,6 +408,8 @@ namespace {
 unsigned long g_last_status = 0;
 }  // namespace
 
+void setHost(const Host& h) { g_host = h; }
+
 void begin(const std::string& data_dir) {
   g_path = data_dir + "/observer.conf";
   load();
@@ -436,8 +444,7 @@ void onPacket(bool tx, const uint8_t* raw, int len, float snr, float rssi, float
   char hm[24], dmy[40];
   snprintf(hm, sizeof hm, "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
   snprintf(dmy, sizeof dmy, "%d/%d/%d", tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900);
-  NodePrefs* p = the_mesh.getNodePrefs();
-  std::string s = "{\"origin\":\"" + jsonEscape(p->node_name) + "\",\"origin_id\":\"" + pubkeyHex() +
+  std::string s = "{\"origin\":\"" + jsonEscape(nodeName()) + "\",\"origin_id\":\"" + pubkeyHex() +
                   "\",\"timestamp\":\"" + ts + "\",\"type\":\"PACKET\",\"direction\":\"" + (tx ? "tx" : "rx") +
                   "\",\"time\":\"" + hm + "\",\"date\":\"" + dmy + "\",\"len\":\"" + std::to_string(len) +
                   "\",\"packet_type\":\"" + std::to_string(pkt.getPayloadType()) + "\",\"route\":\"" +

@@ -1,4 +1,5 @@
 #include "lora_modem.h"
+#include <complex>
 #include <algorithm>
 #include <cmath>
 #include <deque>
@@ -25,51 +26,77 @@ double Modulator::frameSeconds(int len) const {
   return (p_.preamble + 4.25 + p_.extraSyncSymbols() + nsym) * p_.symbolTime();
 }
 
-std::vector<cf> Modulator::modulate(const uint8_t* payload, int len) {
+// ModStream: the frame's symbol list, then samples generated on demand. Within a symbol the
+// frequency rises (or falls) linearly with the sample index until it wraps, so each sample
+// follows from the last by two complex multiplies: z[n+1] = z[n]*s[n], s[n+1] = s[n]*r, with s
+// and r recomputed exactly at every symbol start and every wrap. This matches a per-sample
+// cos/sin of the integrated phase to float precision (checked for SF5-12, 7.8-500 kHz).
+ModStream::ModStream(const Params& p, double fs, double f_off, const uint8_t* payload, int len)
+    : p_(p), fs_(fs), foff_(f_off) {
+  const int N = p_.N();
+  std::vector<uint16_t> data = encode(payload, len, p_);
+  for (int i = 0; i < p_.preamble; i++) syms_.push_back({0, false, (double)N});
+  syms_.push_back({(p_.sync >> 4) * 8, false, (double)N});
+  syms_.push_back({(p_.sync & 0xF) * 8, false, (double)N});
+  syms_.push_back({0, true, (double)N});
+  syms_.push_back({0, true, (double)N});
+  syms_.push_back({0, true, N / 4.0});
+  for (int i = 0; i < p_.extraSyncSymbols(); i++) syms_.push_back({0, false, (double)N});
+  for (uint16_t v : data) syms_.push_back({(int)v, false, (double)N});
+  spc_ = fs_ / p_.bw;
+  double chips = 0;
+  for (auto& s : syms_) chips += s.chips;
+  // count exactly as read() steps: a sample belongs to the frame while t < end - 1e-9
+  total_ = 0;
+  double pos = 0;
+  for (auto& s : syms_) {
+    double end = pos + s.chips;
+    while (total_ / spc_ < end - 1e-9) total_++;
+    pos = end;
+  }
+  (void)chips;
+}
+
+size_t ModStream::read(cf* out, size_t max) {
   const int N = p_.N();
   const double bw = p_.bw;
-  const double spc = fs_ / bw;                  // samples per chip (may be non-integer)
-  std::vector<uint16_t> data = encode(payload, len, p_);
-  // symbol list: (value, is_down, length in chips)
-  struct Sym { int v; bool down; double chips; };
-  std::vector<Sym> syms;
-  for (int i = 0; i < p_.preamble; i++) syms.push_back({0, false, (double)N});
-  syms.push_back({(p_.sync >> 4) * 8, false, (double)N});
-  syms.push_back({(p_.sync & 0xF) * 8, false, (double)N});
-  syms.push_back({0, true, (double)N});
-  syms.push_back({0, true, (double)N});
-  syms.push_back({0, true, N / 4.0});
-  for (int i = 0; i < p_.extraSyncSymbols(); i++) syms.push_back({0, false, (double)N});
-  for (uint16_t v : data) syms.push_back({v, false, (double)N});
-
-  double total_chips = 0;
-  for (auto& s : syms) total_chips += s.chips;
-  std::vector<cf> out;
-  out.reserve((size_t)(total_chips * spc) + 16);
-
-  // continuous-phase synthesis: integrate instantaneous frequency
-  double phase = 0;
   const double dt = 1.0 / fs_;
-  double chip_pos = 0;          // chips elapsed since frame start (for sample timing)
-  size_t sample_idx = 0;
-  for (auto& s : syms) {
-    double sym_end = chip_pos + s.chips;
-    while (true) {
-      double t_chips = sample_idx / spc;       // time of this sample in chips
-      if (t_chips >= sym_end - 1e-9) break;
-      double c = t_chips - chip_pos;           // chips into this symbol
-      double f;                                // baseband freq in Hz
-      if (!s.down) f = (std::fmod(c + s.v, (double)N) / N - 0.5) * bw;
-      else f = (0.5 - std::fmod(c, (double)N) / N) * bw;
-      f += foff_;
-      out.emplace_back((float)std::cos(phase), (float)std::sin(phase));
-      phase += 2 * M_PI * f * dt;
-      if (phase > M_PI) phase -= 2 * M_PI * std::floor((phase + M_PI) / (2 * M_PI));
-      if (phase < -M_PI) phase += 2 * M_PI * std::floor((M_PI - phase) / (2 * M_PI));
-      sample_idx++;
+  const double df_up = bw / N / spc_;           // Hz per sample along an up-chirp
+  size_t n = 0;
+  while (n < max && sym_ < syms_.size()) {
+    const Sym& s = syms_[sym_];
+    double sym_end = chip_pos_ + s.chips;
+    double t_chips = sample_idx_ / spc_;        // time of this sample in chips
+    if (t_chips >= sym_end - 1e-9) {            // next symbol
+      chip_pos_ = sym_end;
+      sym_++;
+      fresh_ = true;
+      continue;
     }
-    chip_pos = sym_end;
+    double c = t_chips - chip_pos_;             // chips into this symbol, 0 <= c < N
+    double u = s.down ? c : c + s.v;            // position in the chirp, mod N
+    if (u >= N) u -= N;                         // == fmod(c + v, N): c + v < 2N, and exact
+    if (fresh_ || u < prev_u_) {                // symbol start or frequency wrap
+      double f = (s.down ? (0.5 - u / N) : (u / N - 0.5)) * bw + foff_;
+      step_ = std::polar(1.0, 2 * M_PI * f * dt);
+      rot_ = std::polar(1.0, 2 * M_PI * (s.down ? -df_up : df_up) * dt);
+      z_ /= std::abs(z_);                       // keep |z| = 1 over long frames
+      fresh_ = false;
+    }
+    prev_u_ = u;
+    out[n++] = cf((float)z_.real(), (float)z_.imag());
+    z_ *= step_;
+    step_ *= rot_;
+    sample_idx_++;
   }
+  return n;
+}
+
+std::vector<cf> Modulator::modulate(const uint8_t* payload, int len) {
+  ModStream st(p_, fs_, foff_, payload, len);
+  std::vector<cf> out(st.totalSamples());
+  size_t n = st.read(out.data(), out.size());
+  out.resize(n);
   return out;
 }
 

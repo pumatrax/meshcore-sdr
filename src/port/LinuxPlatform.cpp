@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <random>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <thread>
 #include <unistd.h>
 
@@ -107,8 +108,42 @@ File FS::open(const char* path, const char* mode, bool create) {
     size_t slash = p.rfind('/');
     if (slash != std::string::npos) mkdirs(p.substr(0, slash));
   }
+  if (m[0] == 'r') {
+    struct stat st;
+    if (stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {   // a directory: listed with openNextFile()
+      DIR* d = opendir(p.c_str());
+      return d ? File(d, path ? path : "", p) : File();
+    }
+  }
   FILE* f = fopen(p.c_str(), m);
   return File(f, path ? path : "");
+}
+
+File File::openNextFile() {
+  if (!d_) return File();
+  while (dirent* e = readdir(d_)) {
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    std::string p = full_ + "/" + e->d_name;
+    struct stat st;
+    if (stat(p.c_str(), &st) != 0) continue;
+    if (S_ISDIR(st.st_mode)) {
+      DIR* d = opendir(p.c_str());
+      if (d) return File(d, e->d_name, p);
+      continue;
+    }
+    FILE* f = fopen(p.c_str(), "rb");
+    if (f) return File(f, e->d_name);
+  }
+  return File();
+}
+
+bool FS::info(FSInfo& i) {
+  struct statvfs v;
+  if (statvfs(root_.c_str(), &v) != 0) return false;
+  i.blockSize = v.f_frsize;
+  i.totalBytes = (size_t)v.f_blocks * v.f_frsize;
+  i.usedBytes = (size_t)(v.f_blocks - v.f_bfree) * v.f_frsize;
+  return true;
 }
 
 bool FS::exists(const char* path) { struct stat st; return stat(full(path).c_str(), &st) == 0; }

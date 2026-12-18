@@ -1,6 +1,7 @@
 // AD9361 (LibreSDR / Pluto-style) front end via libiio.
 // Works both on the device itself ("local:") and remotely ("ip:192.168.99.1").
 #pragma once
+#include <functional>
 #include <complex>
 #include <mutex>
 #include <cstdint>
@@ -48,7 +49,13 @@ public:
   // Blocking read of one block; returns false on error. Samples scaled to +-1.0 full scale.
   bool readBlock(std::vector<cf>& out);
   // Blocking transmit of a complete waveform (amplitude <= 1.0); returns after it has left the DAC.
-  bool transmit(const std::vector<cf>& wave);
+  // on_wave_end (optional) runs as soon as the last sample of the waveform is out, before the
+  // trailing silence and buffer teardown.
+  bool transmit(const std::vector<cf>& wave, const std::function<void()>& on_wave_end = {});
+  // Streaming transmit: gen(dst, max) writes up to max samples (amplitude <= 1.0) and returns how
+  // many, 0 at the end of the frame. Samples go to the DAC in ~16 ms blocks as they are made, so
+  // the frame starts on air within a few ms whatever its length. on_wave_end as for transmit().
+  bool transmitStream(const std::function<size_t(cf*, size_t)>& gen, const std::function<void()>& on_wave_end = {});
 
   // AD9361 reference clock the driver assumes (Hz, nominally 40 MHz): the XO correction.
   long long xoCorrection();
