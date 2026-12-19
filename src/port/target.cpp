@@ -72,7 +72,7 @@ void LinuxRTCClock::load() {
   if (fscanf(f, "%lld", &saved) == 1) {
     long long now = (long long)time(nullptr);
     // System clock looks unset (no RTC/NTP): resume from the last known time instead.
-    if (now < 1700000000LL && saved > now) offset_ = saved - now;
+    if (now < kValidEpoch && saved > now) { offset_ = saved - now; bridging_ = true; }
   }
   fclose(f);
 }

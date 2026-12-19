@@ -1,5 +1,6 @@
 // See Observer.h.
 #include "control/Observer.h"
+#include "radio/Utf8.h"
 
 #include <Arduino.h>
 #include <MeshCore.h>
@@ -78,7 +79,7 @@ std::string pubkeyHex() {
 
 std::string jsonEscape(const std::string& s) {
   std::string o;
-  for (unsigned char c : s) {
+  for (unsigned char c : utf8Clean(s)) {
     if (c == '"' || c == '\\') { o += '\\'; o += (char)c; }
     else if (c < 0x20) { char b[8]; snprintf(b, sizeof b, "\\u%04x", c); o += b; }
     else o += (char)c;

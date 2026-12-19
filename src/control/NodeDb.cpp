@@ -1,4 +1,5 @@
 #include "control/NodeDb.h"
+#include "radio/Utf8.h"
 
 #include <Arduino.h>
 #include <Identity.h>
@@ -42,7 +43,7 @@ unsigned long g_last_save = 0;
 
 std::string esc(const std::string& s) {
   std::string o;
-  for (unsigned char c : s) {
+  for (unsigned char c : utf8Clean(s)) {
     if (c == '"' || c == '\\') { o += '\\'; o += (char)c; }
     else if (c < 0x20) o += ' ';
     else o += (char)c;

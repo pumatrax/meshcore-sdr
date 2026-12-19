@@ -606,6 +606,55 @@ function McNodeSetup({ d, app }) {
   );
 }
 
+// The room server's posts (status.posts: the last 32 MeshCore keeps, saved across restarts by the app), oldest first, and
+// a box to post as the room itself (MeshCore's "room.post" command; members get it like any post).
+// MeshCore's command line is 151 bytes, "room.post " included: counted in UTF-8 bytes, as an
+// emoji or accented letter takes 2-4, and a cut in the middle of one would garble the post.
+const MC_ROOM_POST_MAX = 140;
+const mcUtf8Len = (s) => new TextEncoder().encode(s).length;
+function McRoomPosts({ st, nodes, send, className }) {
+  const posts = st.posts || [];
+  const [text, setText] = useStateMC("");
+  const box = useRefMC(null);
+  const newest = posts.length ? posts[posts.length - 1].t : 0;   // (the count stops changing at 32)
+  useEffectMC(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [newest]);
+  const post = () => {
+    const t = mcOneLine(text);
+    if (!t || mcUtf8Len(t) > MC_ROOM_POST_MAX) return;
+    send(`room.post ${t}`);
+    setText("");
+  };
+  const when = (t) => {
+    const dt = new Date(t * 1000);
+    return dt.toDateString() === new Date().toDateString() ? dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : dt.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  };
+  return (
+    <Card title="Room posts" className={className} pad={false}
+      sub={`What members posted to ${st.name}: the last ${posts.length} of up to 32 that MeshCore keeps (saved on the LibreSDR, so they survive restarts).`}>
+      <div ref={box} style={{ maxHeight: 420, minHeight: 120, overflowY: "auto", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 8 }}>
+        {posts.length === 0 ? <p className="dim" style={{ margin: 6 }}>No posts yet. Posts from members who log in with the MeshCore app show up here.</p> :
+          posts.map((x, i) => (
+            <div key={i} style={{ alignSelf: x.self ? "flex-end" : "flex-start", maxWidth: "80%", border: "1px solid var(--border-soft)", borderRadius: 10,
+              padding: "8px 12px", background: x.self ? "rgba(91,177,245,0.10)" : "rgba(255,255,255,0.03)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 14, fontSize: 12, marginBottom: 3 }}>
+                <b>{x.self ? <span style={{ color: "#5bb1f5" }}>{st.name} (room)</span> : mcNameFor(nodes, x.from)}</b>
+                <span className="dim mono" title={new Date(x.t * 1000).toString()}>{when(x.t)}</span>
+              </div>
+              <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{x.text}</div>
+            </div>))}
+      </div>
+      <div style={{ padding: "10px 14px", borderTop: "1px solid var(--border-soft)", display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ flex: 1 }}><TextInput value={text} onChange={setText} mono={false} invalid={mcUtf8Len(text) > MC_ROOM_POST_MAX}
+          placeholder={`Post to the room as ${st.name}`} onKeyDown={(e) => { if (e.key === "Enter") post(); }} /></div>
+        <span className="dim mono" title="Bytes: accented letters and emoji count 2-4" style={{ fontSize: 12, minWidth: 54, textAlign: "right",
+          color: mcUtf8Len(text) > MC_ROOM_POST_MAX ? "#ff6b6b" : undefined }}>{mcUtf8Len(text)}/{MC_ROOM_POST_MAX}</span>
+        <button className="btn primary" disabled={!mcOneLine(text) || mcUtf8Len(mcOneLine(text)) > MC_ROOM_POST_MAX} onClick={post}>Post</button>
+      </div>
+    </Card>
+  );
+}
+
 function MeshCoreNodePage({ d, app }) {
   const A = MC_NODE_APPS[app];
   const all = d.meshcore || {};
@@ -707,6 +756,8 @@ function MeshCoreNodePage({ d, app }) {
         {st && online && <McIdentityCard name={st.name} pubkey={pk} type={A.type} className={isObs ? "span-6" : "span-12"}
           note={isObs ? "MeshCore has no observer node type: the observer adverts as a repeater (with repeat off)." : null} />}
 
+        {app === "room" && st && online && <McRoomPosts st={st} nodes={mcKnownNodes(all)} send={send} className="span-12" />}
+
         {isObs && st && online && st.observer && <McObserverReporting obs={st.observer} send={send} className="span-12" />}
 
         {st && online && <Card title="Traffic" sub={`This ${A.noun}'s packets since it started; radio figures from the modem`} className={isRep ? "span-7 mc-fill" : "span-12"}>
@@ -752,7 +803,7 @@ function MeshCoreNodePage({ d, app }) {
                           <span className="mono" style={{ minWidth: 64, textAlign: "right" }}>{n.snr.toFixed(1)} dB</span>
                         </div>
                         <div className="dim" style={{ fontSize: 12, marginTop: 6, display: "flex", gap: 14, flexWrap: "wrap" }}>
-                          <span>Heard {mcAgo(n.heard_secs_ago)}</span>
+                          <span title="Last direct advert or Discover reply">Heard {mcAgo(n.heard_secs_ago)}</span>
                           {h && h.rssi != null && <span>RSSI {h.rssi} dBm</span>}
                           {h && <span>{h.count} advert{h.count === 1 ? "" : "s"}</span>}
                           {h && h.lat != null && <span>Location {h.lat.toFixed(3)}, {h.lon.toFixed(3)}</span>}
@@ -795,7 +846,7 @@ function MeshCoreNodePage({ d, app }) {
         {st && online && heard.length > 0 && <Card title="Heard nodes" sub="Every node whose advert was heard, newest first (hops 0 = heard directly)" className="span-6" pad={false}>
           <div style={{ maxHeight: 360, overflowY: "auto" }}>
             <table className="ver-table compact">
-              <thead><tr><th>Name</th><th>Type</th><th>Hops</th><th>Heard</th><th>SNR</th></tr></thead>
+              <thead><tr><th>Name</th><th>Type</th><th>Hops</th><th>Last advert</th><th>SNR</th></tr></thead>
               <tbody>{heard.map((x) => (
                 <tr key={x.key}><td title={x.key}>{x.name || <span className="mono">{x.key.slice(0, 8)}</span>}</td>
                   <td><span style={{ color: MC_NODE_COLOR[x.type] }}>●</span> {x.type}</td>

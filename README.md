@@ -38,7 +38,7 @@ One **modem service** owns the radio and speaks MeshCore's own [KISS modem proto
 |---|---|---|
 | 🔁 **Repeater** | `examples/simple_repeater` | Relays the mesh, admin from the MeshCore app |
 | 📱 **Companion** | `examples/companion_radio` | Your own chat node: the MeshCore phone/desktop app connects over the network (TCP port 5000), like a WiFi companion |
-| 💬 **Room server** | `examples/simple_room_server` | A bulletin board people log in to from the app |
+| 💬 **Room server** | `examples/simple_room_server` | A bulletin board people log in to from the app; its dashboard page shows the posts and can post as the room |
 | 🌍 **Observer** | `examples/simple_repeater`, repeat off | Reports every packet heard to the LetsMesh / MeshCore Canada analyzers. Like MeshCore's own observers it is a repeater node that never forwards: it adverts with its name and location, and you manage it like the repeater |
 
 When one app transmits, the others hear the packet as a nearby second radio would, so the apps see each other on the mesh.
@@ -62,13 +62,23 @@ It ships as a package for **F5OEO's Tezuka firmware**, so the rest of the SDR ke
 
 <table>
 <tr>
-<td colspan="2"><img src="docs/screenshots/06-dashboard.png" alt="Traffic, neighbours, map, heard nodes and recent receptions"><br><sub><b>Live view:</b> traffic (0 CRC errors, AGC), neighbours, a map of every node heard with neighbour links, heard nodes with hops and SNR, and every decoded packet with its RSSI, SNR and the gain it arrived at</sub></td>
+<td colspan="2"><img src="docs/screenshots/08-meshcore-overview.png" alt="MeshCore overview: apps and the shared modem"><br><sub><b>MeshCore overview:</b> every app with its node, status, packets and on/off switch, a main switch and restart for all of MeshCore, and the modem service that shares the radio between them</sub></td>
+</tr>
 <tr>
-<td width="50%"><img src="docs/screenshots/04-radio-node.png" alt="Radio and node settings"><br><sub><b>Radio & node:</b> region presets, every bandwidth and spreading factor, TX power, name, location, advert intervals</sub></td>
+<td colspan="2"><img src="docs/screenshots/06-dashboard.png" alt="Map, heard nodes and recent receptions"><br><sub><b>Live view:</b> a map of every node whose advert was heard, heard nodes with hops, last advert and SNR, and every decoded packet with who it is from and to, the repeater it came through, RSSI, SNR and the gain it arrived at</sub></td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/screenshots/07-room-server.png" alt="Room server with its posts"><br><sub><b>Room server:</b> the posts members left in the room, kept on the LibreSDR across restarts, and a box to post as the room</sub></td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/screenshots/09-companion.png" alt="Companion"><br><sub><b>Companion:</b> your own chat node; its contact QR, and how to connect the MeshCore app over the network</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/04-radio-node.png" alt="Radio and node settings"><br><sub><b>Radio & node:</b> region presets, every bandwidth and spreading factor, TX power, RX gain, name, location, advert intervals</sub></td>
 <td width="50%"><img src="docs/screenshots/02-all-settings.png" alt="All repeater settings"><br><sub><b>All settings:</b> airtime, delays, flood limits, loop detection, path hash size, CAD, interference threshold, privacy</sub></td>
 </tr>
 <tr>
-<td colspan="2"><img src="docs/screenshots/03-observer.png" alt="Internet reporting (observer)"><br><sub><b>Internet reporting:</b> up to three MQTT servers with presets for LetsMesh and MeshCore Canada, signed with the repeater's own identity</sub></td>
+<td colspan="2"><img src="docs/screenshots/03-observer.png" alt="Observer with internet reporting"><br><sub><b>Observer:</b> up to three MQTT servers with presets for LetsMesh and MeshCore Canada, signed with the observer's own identity</sub></td>
 </tr>
 <tr>
 <td colspan="2"><img src="docs/screenshots/05-lte-calibration.png" alt="LTE frequency calibration"><br><sub><b>LTE calibration</b> (Calibrate → Kalibrate from RF): four towers agreeing to 0.003–0.07 ppm; Apply now, or save for every boot</sub></td>

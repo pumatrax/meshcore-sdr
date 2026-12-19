@@ -167,15 +167,21 @@ modem_import() {
 }
 
 # ---------------------------------------------------------------- processes
+# The LibreSDR has no RTC: Linux starts at 1970 and NTP (chronyd) sets the time a few seconds
+# into boot. MeshCore stamps posts, messages and adverts with its clock, so the apps wait for
+# it (up to a minute; without NTP or GPS they start anyway). The modem does not need it.
+CLOCK_WAIT='n=0; while [ $(date +%s) -lt 1700000000 ] && [ $n -lt 60 ]; do sleep 1; n=$((n + 1)); done; '
+
 spawn() {   # name, extra args
-	local n=$1 b d
+	local n=$1 b d w=""
 	shift
 	b=$(bin_of "$n"); d=$(data_of "$n")
 	[ -x "$b" ] || return 1
 	mkdir -p "$d"
 	: > "$(log_of "$n")"
+	[ "$n" = modem ] || w=$CLOCK_WAIT
 	start-stop-daemon -S -q -b -m -p "$(pid_of "$n")" --exec /bin/sh -- -c \
-		"while :; do $b -d $d $* </dev/null >>$(log_of "$n") 2>&1; sleep 2; done"
+		"${w}while :; do $b -d $d $* </dev/null >>$(log_of "$n") 2>&1; sleep 2; done"
 }
 
 kill_one() {

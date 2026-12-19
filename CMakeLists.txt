@@ -155,7 +155,7 @@ add_executable(meshcore-sdr-room src/app/repeater_main.cpp ${CONTROL_SRC}
 meshcore_sdr_common(meshcore-sdr-room)
 target_link_libraries(meshcore-sdr-room meshcore-sdr-kiss)
 target_compile_definitions(meshcore-sdr-room PRIVATE MESHCORE_SDR_APP_PORT=5040
-  MESHCORE_SDR_APP_TOPIC="meshcore/room" MESHCORE_SDR_APP_DATA="/mnt/jffs2/meshcore-room" MESHCORE_SDR_ROLE="room"
+  MESHCORE_SDR_APP_TOPIC="meshcore/room" MESHCORE_SDR_APP_DATA="/mnt/jffs2/meshcore-room" MESHCORE_SDR_ROLE="room" MESHCORE_SDR_ROOM=1
   ADVERT_NAME="LibreSDR Room")
 target_include_directories(meshcore-sdr-room PRIVATE ${MC}/examples/simple_room_server)
 

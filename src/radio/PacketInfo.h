@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "Utf8.h"
 
 struct PacketWho {
   char from[17] = "";   // hex: 2 chars for a hash, 8 for a public key prefix
@@ -62,6 +63,7 @@ inline void packetWho(const uint8_t* raw, int len, PacketWho& w) {
         for (int c = 0; c < nl; c++)
           if (ad[k + c] >= 0x20 && ad[k + c] != '"' && ad[k + c] != '\\') w.name[o++] = (char)ad[k + c];
         w.name[o] = 0;
+        utf8CleanInPlace(w.name);   // the 32-byte cut can split a character
       }
       break;
     }

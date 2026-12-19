@@ -353,7 +353,7 @@ void finishTx(bool ok) {
 // ------------------------------------------------------------------ control (dashboard)
 std::string jsonEscape(const std::string& s) {
   std::string o;
-  for (unsigned char ch : s) {
+  for (unsigned char ch : utf8Clean(s)) {
     if (ch == '"' || ch == '\\') { o += '\\'; o += (char)ch; }
     else if (ch < 0x20) { char b[8]; snprintf(b, sizeof b, "\\u%04x", ch); o += b; }
     else o += (char)ch;

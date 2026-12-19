@@ -3,6 +3,7 @@
 #include "control/ControlChannel.h"
 #include "control/Observer.h"
 #include "control/NodeDb.h"
+#include "radio/Utf8.h"
 
 #include <Arduino.h>
 #include <helpers/nrf52/EthernetCLI.h>
@@ -64,7 +65,7 @@ void enqueue(Source src, int client_id, std::string text) {
 std::string jsonEscape(const std::string& s) {
   std::string o;
   o.reserve(s.size() + 8);
-  for (unsigned char c : s) {
+  for (unsigned char c : utf8Clean(s)) {
     switch (c) {
       case '"': o += "\\\""; break;
       case '\\': o += "\\\\"; break;
@@ -328,6 +329,97 @@ bool localCommand(const std::string& cmd, std::string& reply) {
 
 unsigned long g_last_status = 0;
 
+#ifdef MESHCORE_SDR_ROOM
+// The room server's posts, for the dashboard. MeshCore keeps them private to its MyMesh (a
+// cyclic queue of the last MAX_UNSYNCED_POSTS, in RAM); they are read here without changing
+// MeshCore: an explicit template instantiation may name private members ([temp.explicit]).
+template <typename Tag, typename Tag::type M>
+struct Expose { friend typename Tag::type get(Tag) { return M; } };
+struct RoomPostsTag { typedef PostInfo (MyMesh::*type)[MAX_UNSYNCED_POSTS]; friend type get(RoomPostsTag); };
+struct RoomNextTag { typedef int MyMesh::*type; friend type get(RoomNextTag); };
+template struct Expose<RoomPostsTag, &MyMesh::posts>;
+template struct Expose<RoomNextTag, &MyMesh::next_post_idx>;
+
+// Oldest first: {"t":<room clock>,"from":<author key, 8 bytes hex>,"self":<posted by the room>,"text":...}
+std::string roomPostsJson() {
+  const PostInfo* posts = the_mesh.*get(RoomPostsTag());
+  int next = the_mesh.*get(RoomNextTag());
+  std::string out = "[";
+  for (int k = 0; k < MAX_UNSYNCED_POSTS; k++) {
+    const PostInfo& p = posts[(next + k) % MAX_UNSYNCED_POSTS];
+    if (p.post_timestamp == 0) continue;  // never used
+    char from[17];
+    mesh::Utils::toHex(from, p.author.pub_key, 8);
+    char head[96];
+    snprintf(head, sizeof head, "%s{\"t\":%lu,\"from\":\"%s\",\"self\":%s,\"text\":\"", out.size() > 1 ? "," : "",
+             (unsigned long)p.post_timestamp, from, p.author.matches(the_mesh.self_id) ? "true" : "false");
+    out += head;
+    out += jsonEscape(std::string(p.text, strnlen(p.text, sizeof p.text))) + "\"}";
+  }
+  return out + "]";
+}
+
+// MeshCore's room server keeps its posts in RAM only, so a restart (or a firmware update) would
+// empty the room. They are kept in <data_dir>/room_posts as well, saved whenever a post arrives
+// and put back into MeshCore's queue at start. Members tell the room at login which posts they
+// already have ("sync since"), so restored posts are only sent to those who missed them.
+// File: "MCRP1", then oldest first: author key (32 bytes), timestamp (u32), text length (u8), text.
+std::string roomPostsPath() { return g_config.data_dir + "/room_posts"; }
+uint32_t g_room_saved = 0;  // timestamp of the newest post on file
+
+uint32_t roomNewest() {
+  const PostInfo* posts = the_mesh.*get(RoomPostsTag());
+  int next = the_mesh.*get(RoomNextTag());
+  return posts[(next + MAX_UNSYNCED_POSTS - 1) % MAX_UNSYNCED_POSTS].post_timestamp;
+}
+
+void roomPostsLoad() {
+  FILE* f = fopen(roomPostsPath().c_str(), "rb");
+  if (!f) return;
+  PostInfo* posts = the_mesh.*get(RoomPostsTag());
+  int& next = the_mesh.*get(RoomNextTag());
+  char magic[5];
+  int n = 0;
+  if (fread(magic, 1, 5, f) == 5 && memcmp(magic, "MCRP1", 5) == 0) {
+    uint8_t key[PUB_KEY_SIZE], len;
+    uint32_t t;
+    while (fread(key, 1, sizeof key, f) == sizeof key && fread(&t, 1, 4, f) == 4 && fread(&len, 1, 1, f) == 1) {
+      PostInfo& p = posts[next];
+      memset(&p, 0, sizeof p);
+      if (len > MAX_POST_TEXT_LEN || fread(p.text, 1, len, f) != len) break;
+      p.author = mesh::Identity(key);
+      p.post_timestamp = t;
+      next = (next + 1) % MAX_UNSYNCED_POSTS;
+      n++;
+    }
+  }
+  fclose(f);
+  g_room_saved = roomNewest();
+  fprintf(stderr, "control: %d room posts restored from %s\n", n, roomPostsPath().c_str());
+}
+
+void roomPostsSave() {
+  const PostInfo* posts = the_mesh.*get(RoomPostsTag());
+  int next = the_mesh.*get(RoomNextTag());
+  std::string tmp = roomPostsPath() + ".tmp";
+  FILE* f = fopen(tmp.c_str(), "wb");
+  if (!f) return;
+  fwrite("MCRP1", 1, 5, f);
+  for (int k = 0; k < MAX_UNSYNCED_POSTS; k++) {
+    const PostInfo& p = posts[(next + k) % MAX_UNSYNCED_POSTS];
+    if (p.post_timestamp == 0) continue;
+    uint8_t len = (uint8_t)strnlen(p.text, MAX_POST_TEXT_LEN);
+    fwrite(p.author.pub_key, 1, PUB_KEY_SIZE, f);
+    fwrite(&p.post_timestamp, 1, 4, f);
+    fwrite(&len, 1, 1, f);
+    fwrite(p.text, 1, len, f);
+  }
+  bool ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
+  fclose(f);
+  if (ok) rename(tmp.c_str(), roomPostsPath().c_str());
+}
+#endif
+
 }  // namespace
 
 std::string statusJson() {
@@ -411,6 +503,9 @@ std::string statusJson() {
   out += "\"packets\":" + jsonOrNull(cli("stats-packets")) + ",";
   out += "\"neighbors\":" + neigh + ",";
   out += "\"nodes\":" + nodedb::json(100) + ",";
+#ifdef MESHCORE_SDR_ROOM
+  out += "\"posts\":" + roomPostsJson() + ",";
+#endif
   std::string rx = "[";
   for (const RxEvent& e : radio_driver.recentRx()) {
     char who[96];
@@ -454,6 +549,9 @@ void ethernet_start_task() {
     observer::begin(g_config.data_dir);
   }
   nodedb::begin(g_config.data_dir);
+#ifdef MESHCORE_SDR_ROOM
+  roomPostsLoad();  // MeshCore's begin() has run: its post queue is empty
+#endif
 #ifndef MESHCORE_SDR_KISS
   loadSdrConf();
 #endif
@@ -469,13 +567,22 @@ void ethernet_loop_maintain() {
   if (g_config.observer && !the_mesh.getNodePrefs()->disable_fwd)
     fprintf(stderr, "observer: %s\n", cli("set repeat off").c_str());
   nodedb::maintain();
+#ifdef MESHCORE_SDR_ROOM
+  if (roomNewest() != g_room_saved) {  // a new post
+    g_room_saved = roomNewest();
+    roomPostsSave();
+  }
+#endif
   // MeshCore keeps neighbours in RAM only: ask the repeaters around us once after start-up
   // (the same "discover.neighbors" the dashboard button sends) so the list refills in seconds.
+  // (A room server has no such command.)
+#ifndef MESHCORE_SDR_ROOM
   static bool discovered = false;
   if (!discovered && millis() > 45000UL) {
     discovered = true;
     fprintf(stderr, "control: start-up neighbour discovery: %s\n", cli("discover.neighbors").c_str());
   }
+#endif
 #ifdef MESHCORE_SDR_MQTT
   if (g_mqtt_up && millis() - g_last_status >= (unsigned long)g_config.status_period_ms) {
     g_last_status = millis();
